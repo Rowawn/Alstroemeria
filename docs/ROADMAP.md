@@ -15,8 +15,8 @@ Each milestone ends with something usable and is sized for one or a few focused 
 | 7 | **Releases** | Opus design ✅, Sonnet build | Public GitHub releases for Windows/macOS/Linux (unsigned for now) and Android (release-signed APKs/AAB), desktop updater, downloadable Japanese/Korean language data |
 | 8 | **Content packs** | Opus design ✅, Sonnet build | `.alpack` import with review screen; `build-pack` Claude skill + fetch/extract scripts |
 | 9 | **SRS module** | Opus design ✅, Sonnet build | FSRS, `.apkg` import/export, concept-linked cards with rotating examples |
-| 10 | **iOS / iPadOS** | Sonnet | App runs on iPhone/iPad; LAN sync with permissions; tablet layouts |
-| 11 | **Practice tools + native tier** | Opus | Shadowing/phonetics activities; optional Whisper; native extension loading (desktop/Android) |
+| 10 | **iOS / iPadOS** (postponed by the user, 2026-11-07) | Sonnet | App runs on iPhone/iPad; LAN sync with permissions; tablet layouts |
+| 11 | **Practice tools + native tier** | Opus design ✅, Sonnet build | Shadowing, dictation and minimal pairs; Whisper as an optional native extension; native extension loading (desktop/Android) |
 
 ## M1 — Skeleton (detail)
 
@@ -541,3 +541,37 @@ Known gaps:
 
 Not committed (the user approves).
 
+## M11 — Practice tools and native tier (build plan)
+
+Design: SPEC §18 (read fully), plus §6.9.2–6.9.5 (packages, registry, permissions, workers), §8.1–8.3 (media, timing, cue
+reader), §9.1 (derived ids), §11.1 and §11.11 (screens, term actions: the patterns `module-practice` follows) and §17.3
+(pinned downloads). User decisions are at the top of §18. iOS stays postponed. Steps, each ending with tests passing:
+
+1. **Spikes (decide before building on them):** (a) microphone capture through the webview (§18.4) in the macOS app and on the
+   Galaxy; Windows and Linux at least in CI or a VM if available, else note them as unverified. (b) A trivial native library
+   (`alst_native_abi` only) loaded with `libloading` from the extensions folder on the Mac and on the Galaxy (release-key build;
+   ask before installing). Record the outcomes in SPEC §18.10 and switch to the `cpal` fallback where capture fails.
+2. **Native tier:** `alst-ext::native` (ABI v1, loader, call threads and queue, cancel, crash marker, never-unload rule),
+   `alst.native.*`, `alst.files.*`, the install and sync warnings, the "native" badge; `sdk/native/alstroemeria.h` and the
+   `alst-native` helper crate; a test extension (`echo`, `sleep` with progress and cancel, a deliberate error) built for the host in
+   tests. Registry: platform keys and "not available on this device".
+3. **`crates/alst-audio`:** decoding, resampling, seeking, the 15-minute cap, `host->pcm`; YIN contours and the comparison
+   (§18.5) with the synthetic-signal tests; `alst.audio.contour/compare` with `media:read`.
+4. **Transcription in the core:** `contributes.transcribers`, `transcribe` hook, `alst.progress`, progress row with Cancel, library
+   badge; `store::set_transcript` with derived part ids (property test: two devices transcribe the same file differently, sync,
+   and converge); audio-only imports for RSS episodes without transcripts and for audio/video files without subtitles.
+5. **`extensions/native-whisper`:** the library (§18.6) with chunking, VAD, cancel; model downloads with pinned sha256; the
+   settings panel with sizes and benchmark; `native-extensions.yml` building the four targets and the `.alext`; the pinned entry
+   and Settings → Transcription "Install Whisper". Test on the Mac with a short real clip in Spanish and Japanese.
+6. **Recording and the other host additions:** `alst.ui.record` with the host overlay, migration `0008_practice.sql`,
+   recordings API and `alstmedia://rec/`, `alst.library.*`, `alst.tts.*` (desktop `speechSynthesis`, Android Kotlin plugin),
+   `alst.extensions.contributions`, `contributes.cueActions` and `contributes.minimalPairs`, the new permissions; schema, `.d.ts`,
+   `panel.js`; Vitest for the points and permission checks.
+7. **`extensions/module-practice`:** shadowing, dictation, minimal pairs, stats, settings (§18.7); minimal-pair sets in `lang-es`,
+   `lang-ja`, `lang-ko`. Phone-sized and keyboard friendly; driven in a browser against a fake host like M9's screen.
+8. **Verify:** macOS app and the Galaxy (release-key build from `~/.alstroemeria/`, never the debug key; ask before installing):
+   install Whisper from the release asset on the Mac, transcribe a podcast episode, sync to the phone and read it there; install
+   Whisper on the phone too and transcribe a short clip (note the speed); shadow and dictate a few cues on both devices and see the
+   scores in Stats on the other; a minimal-pairs round on both (TTS voices present?). Write "M11 status" here.
+
+Out of scope: SPEC §18.9.

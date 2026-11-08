@@ -245,7 +245,7 @@ Capabilities are named data or services, `<scope>.<name>`. Scope is a language i
 | `declarative` | Core interprets JSON | all | Simple languages need nothing else (see §6.7) |
 | `js` | Dedicated Web Worker in the webview | all | Default for add-ons |
 | `wasm` | Web Worker, loaded via a JS shim | all | **Rust compiles here.** Recommended for heavy extension logic |
-| `native` | Dynamic library loaded by the core (C ABI) | desktop, Android | **Unsandboxed**, labelled as such in the UI. Not on iOS. Reserved; implemented in M11 |
+| `native` | Dynamic library loaded by the core (C ABI) | desktop, Android | **Unsandboxed**, labelled as such in the UI. Not on iOS. A JS worker plus a library it calls (M11, §18.1) |
 
 Why JS/WASM run in the webview rather than in a Rust-side WASM engine: iOS forbids JIT
 outside WebKit, while the webview JIT-compiles WASM on every platform. Popular native
@@ -404,6 +404,9 @@ Declared in the manifest; shown at install/enable; enforced in Rust on every hos
 | `dict:read` | `alst.dict.lookup` |
 | `srs:read` | `alst.srs` queries: decks, cards, notes, next card, stats (M9, §11) |
 | `srs:write` | `alst.srs` changes: answer, add/edit notes, decks, import/export — shown as a warning (M9) |
+| `library:read` | `alst.library.works/part` (M11, §18.2) |
+| `media:read` | decoded audio and contours of media files; transcribers (M11) |
+| `microphone` | `alst.ui.record` and the extension's recordings — shown as a warning (M11, §18.4) |
 | `net:<host>` | `alst.net.fetch` to that host; `net:*.example.org` covers subdomains; HTTPS only |
 
 Limits: `storage` value ≤ 64 KB, ≤ 1,000 keys per extension; `net.fetch` ≤ 10 MB response,
@@ -600,7 +603,7 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
 | Web article (URL) | 2 | Fetched by core; readability extraction |
 | Subtitles SRT/VTT, lyrics LRC | 4 | Cues become `parts.timing`; the reader highlights and seeks |
 | Audio/video file + subtitles | 4 | File goes to media store; cue-synced reader |
-| Podcast RSS | 4 | Core importer (§6.9.10); needs a transcript in the feed, else (M11) optional Whisper |
+| Podcast RSS | 4 | Core importer (§6.9.10); with a transcript in the feed; without one, imported audio-only and transcribed by a transcriber extension (M11, §18.3) |
 | YouTube subtitles | 4 | Core importer, desktop only, via a `yt-dlp` binary the user installs; subtitles only |
 
 ### 8.1 Media store
@@ -1179,7 +1182,8 @@ What the build settled, where it adds to §11.1–11.9.
 │  ├─ alst-dict/             (M2) Yomitan import + lookup
 │  ├─ alst-sync/             (M6)
 │  ├─ alst-pack/             (M8)
-│  └─ alst-srs/              (M9)
+│  ├─ alst-srs/              (M9)
+│  └─ alst-audio/            (M11) decoding, pitch contours, comparison
 ├─ src-tauri/                thin Tauri shell (commands → crates)
 ├─ ui/                       Svelte app + extension worker host
 └─ extensions/               first-party: lang-es, lang-ja, lang-ko, addon-*, module-*
@@ -1495,3 +1499,204 @@ Ids: `ja-ipadic`, `ko-kodic`.
 
 `THIRD-PARTY-NOTICES.md` is generated (`cargo about` for Rust, a license listing for npm) and shipped in
 every bundle; About links to it, together with the data licences (IPADIC, ko-dic, hanja TSV).
+
+## 18. Practice tools, transcription and native extensions (M11)
+
+User decisions (M11): practice activities are **shadowing**, **dictation** and **minimal pairs**; Whisper ships as the
+**first native extension** (optional, desktop and Android); shadowing **recordings stay on the device** that made them while
+scores sync; **anyone can install a native extension** after a clear warning. iOS (M10) is postponed; nothing here may
+break a later iOS build (native extensions are simply absent there, §6.4).
+
+### 18.1 Native runtime
+
+A native extension is a normal JS extension (worker, manifest, extension points) **plus a dynamic library** that its worker
+calls for heavy work. All extension points stay on the JS side; the library is a compute backend.
+
+```json
+"runtime": {
+  "type": "native",
+  "entry": "main.js",
+  "libraries": {
+    "macos-universal": "lib/macos/libwhisper_ext.dylib",
+    "windows-x86_64": "lib/windows/whisper_ext.dll",
+    "linux-x86_64": "lib/linux/libwhisper_ext.so",
+    "android-arm64": "lib/android-arm64/libwhisper_ext.so"
+  }
+}
+```
+
+- `platforms` is required (§6.2). Keys are `<os>-<arch>` (`macos-universal` matches both Mac architectures). An extension with
+  no library for this device is disabled with "not available on this device" (§6.9.3 rule 1); on iOS always.
+- **C ABI v1** (`sdk/native/alstroemeria.h`; Rust helpers in `sdk/native/alst-native`, MIT). All text is UTF-8 JSON.
+  ```c
+  typedef struct { uint8_t *ptr; size_t len; size_t cap; } AlstBuf;     /* freed by the side that made it */
+  typedef struct {
+    uint32_t abi;                                                        /* 1 */
+    void *ctx;
+    AlstBuf (*call)(void *ctx, const uint8_t *method, size_t mlen, const uint8_t *json, size_t jlen);
+    AlstBuf (*pcm)(void *ctx, const uint8_t *hash, size_t hlen, uint64_t from_ms, uint64_t to_ms, uint32_t rate); /* f32 LE mono */
+    void (*progress)(void *ctx, uint64_t job, float fraction, const uint8_t *msg, size_t mlen);
+    void (*log)(void *ctx, uint32_t level, const uint8_t *msg, size_t mlen);
+    void (*free)(void *ctx, AlstBuf buf);
+  } AlstHost;
+  uint32_t alst_native_abi(void);                                        /* returns 1 */
+  int32_t  alst_native_init(const AlstHost *host, const uint8_t *cfg, size_t len);   /* {id, version, dataDir, platform}; 0 = ok */
+  AlstBuf  alst_native_call(uint64_t job, const uint8_t *method, size_t mlen, const uint8_t *input, size_t ilen);
+  void     alst_native_cancel(uint64_t job);
+  void     alst_native_free(AlstBuf buf);
+  void     alst_native_shutdown(void);
+  ```
+  A call returns `{"result": …}` or `{"error": {"code", "message"}}`. `host->call` accepts the `alst.*` methods that make sense
+  without a UI (`terms`, `dict`, `storage`, `settings`, `events.emit`, `srs` reads, …), checked against the manifest's
+  permissions exactly like worker calls. `host->pcm` decodes media (§18.3) and needs `media:read`. `dataDir` is
+  `<app-data>/extdata/<id>/`, the extension's private, unsynced folder (models live there).
+- **Loading** (`alst-ext::native`, `libloading`): on first `alst.native.call`, after checking `alst_native_abi() == 1`. Calls run
+  on blocking threads, at most 2 at a time per extension (the rest queue). `alst.native.call(method, input, {onProgress})`
+  in the worker has no timeout; `alst.native.cancel(job)` calls `alst_native_cancel`. Libraries are never unloaded: disabling or
+  uninstalling stops all calls, calls `alst_native_shutdown`, and the files are removed at next start (Windows keeps loaded DLLs
+  locked); the Extensions screen says "takes effect after restart".
+- **Crash guard:** a crash in native code ends the app. Before each call the core writes `<app-data>/native-running/<id>`
+  and removes it after; at start, an extension with a leftover marker is disabled with the reason "crashed the app during
+  `<method>`; enable to try again".
+- **Install:** besides the usual prompt (§6.9.2), a native extension shows a red warning: "This extension runs native code
+  without a sandbox. It can read and change your files, use the network and the microphone, like Alstroemeria itself.
+  Install only if you trust <author>." It needs a second explicit confirmation, and the Extensions screen shows a "native"
+  badge. The same warning appears on a device that receives the package by sync (§9.6) before it is enabled there.
+- **Platform notes:** macOS: the app is not built with the hardened runtime, so unsigned dylibs load; if it ever is
+  (notarization), it needs `com.apple.security.cs.disable-library-validation`. Android: the library is loaded with `dlopen` from
+  the app's private extensions folder (verified in step 1 of M11); `.so` files are built against the NDK with `c++_static`.
+  Windows: DLLs link the C runtime statically (`/MT`). Linux: no OpenMP or other system libraries beyond glibc.
+- **Packages** stay under the 50 MB limit (§6.9.2); large data (models) is downloaded into `dataDir` with `alst.files.download`.
+
+### 18.2 New host API and extension points
+
+| API / point | Permission | Notes |
+|---|---|---|
+| `alst.native.call / cancel` | (runtime `native`) | §18.1 |
+| `alst.files.download(url, name, {sha256, size})` → into `dataDir`; `alst.files.list / delete / usage` | `net:<host>` for the URL | streams to disk with progress events, resumes, refuses a sha256 mismatch. Redirects to other HTTPS hosts are followed **only when `sha256` is given** (the content is pinned). Native extensions only |
+| `alst.library.works({language, timed})`, `alst.library.part(id)` → `{text, timing, mediaHash, language, workId, title}` | `library:read` (new) | read-only access to works and parts |
+| `alst.audio.contour(source)` → `{hopMs: 10, f0: [Hz or 0], db: [..]}`; `alst.audio.compare(native, user)` → §18.5 | `media:read` (new) for media sources | `source` = `{media: hash, from, to}` or `{recording: id}` |
+| `alst.ui.record({maxMs})` → `{recordingId, durationMs}`; `alst.audio.recordings.list / delete / deleteAll / usage` | `microphone` (new, shown as a warning) | §18.4 |
+| `alst.tts.voices(language)`, `alst.tts.speak(text, {language, rate})`, `alst.tts.stop()` | (always) | §18.7 |
+| `alst.extensions.contributions(point, {language})` → `[{extensionId, item, baseUrl}]` | (always) | read other extensions' declared data contributions, e.g. `minimalPairs` |
+| `alst.progress(job, fraction, message)` | (always) | progress for a host-started job (transcription) |
+| `contributes.transcribers: [{id, title, languages}]` | `media:read` | host→worker method `transcribe` (§18.3) |
+| `contributes.cueActions: [{id, title, command}]` | — | buttons in a cue row's menu in the cue-synced reader; the command gets `{workId, partId, language, cue: {start, end, mediaHash, text, a, b}}` |
+| `contributes.minimalPairs: [{id, title, file}]` | — | language extensions: data file, §18.7 |
+
+Screens get `media-src alstext:` too, so they can play audio shipped in extensions. `schemas/extension.schema.json`,
+`sdk/alstroemeria.d.ts` and `sdk/panel.js` cover all of the above.
+
+### 18.3 Audio decoding and transcription
+
+- **`crates/alst-audio`** (new, no Tauri): decoding with `symphonia` (MPL-2.0; MP3, AAC/M4A, FLAC, Vorbis, WAV, ALAC in MP4,
+  MKV, Ogg), resampling with `rubato` (MIT) to mono at a given rate, seeking to `from_ms`. Opus is not decoded (no symphonia
+  decoder); such files report "can't analyse this audio format (Opus); convert it to MP3 or M4A". PCM requests are capped at
+  15 minutes per call so memory stays bounded (15 min at 16 kHz f32 ≈ 58 MB).
+- **Transcriber point:** a part with `media_hash` and no `timing` shows "Transcribe" in the reader (and the library's work menu)
+  when an active extension contributes a transcriber for the work's language (`"*"` = any). The host calls the worker's
+  `transcribe({job, mediaHash, language, from?, to?})`, which returns `{cues: [{start, end, text}], engine}`; progress goes
+  through `alst.progress` to a progress row with Cancel in the reader and a badge in the library. No timeout.
+- **Writing the result** (`alst-core::store::set_transcript(work_id, media_hash, cues)`): the work's parts for that media file are
+  replaced by parts built as in §8.2 (≈ 5000 characters, cut at cue boundaries, `timing` v1). Part ids derive from
+  `(work_id, media_hash, index)` (§9.1), so two devices that transcribe the same file converge part by part; parts left over
+  from a longer earlier version are deleted. Term statuses are untouched (they belong to terms, not parts).
+- **Audio-only imports:** podcast episodes without a transcript (§6.9.10) and audio/video files without subtitles are now
+  importable as a work with one part per file (`media_hash`, empty text, no timing), ready to transcribe.
+
+### 18.4 Recording
+
+- `alst.ui.record` is served by the main window, never inside a sandboxed frame: `getUserMedia({audio})` → an `AudioWorklet`
+  that downmixes and resamples to 16 kHz mono → 16-bit PCM chunks to the core → a WAV file. While it records, the host shows
+  its own overlay (a red bar with the extension's name, a level meter, elapsed time and Stop), so no extension can record
+  unseen. It stops at `maxMs` (≤ 60 s) or Stop.
+- Platform needs: macOS `NSMicrophoneUsageDescription` in Info.plist; Android `RECORD_AUDIO` in the manifest, asked at first use,
+  and the WebView's permission request granted for audio capture; Windows and Linux use the webview's own handling. **If a
+  platform's webview cannot capture** (checked in step 1 of M11), that platform records in the core with `cpal`
+  (Apache-2.0) behind the same API; record the outcome in §18.10.
+- **Storage:** `<app-data>/recordings/<extension id>/<id>.wav`, listed in a local table (migration `0008_practice.sql`):
+  `local_recordings(id, extension_id, created_at, duration_ms, source json, bytes)`. Not synced and not in the media store.
+  Screens play them through `alstmedia://rec/<id>` (same protocol, `rec/` prefix, only for the extension that owns them).
+
+### 18.5 Pitch contours and comparison (`alst-audio`)
+
+- **Contour:** YIN pitch tracking (own implementation; 40 ms window, 10 ms hop, 60–500 Hz, threshold 0.15), a voicing decision
+  from the YIN dip and the frame level, 5-frame median smoothing; frame level in dB. Contours of media cues are cached in
+  memory per `(hash, from, to)`.
+- **Compare** (`native`, `user`): each voiced pitch value becomes semitones from that speaker's median, so voices of different
+  pitch compare fairly. Leading and trailing silence is trimmed (level more than 35 dB below the peak). Dynamic time warping
+  (Sakoe–Chiba band 20 %) aligns the two on level, voicing and pitch. Returns the aligned contours for drawing and:
+  - **intonation** — correlation of the aligned semitone contours over frames voiced in both, mapped to 0–100;
+  - **rhythm** — how far the warping path strays from the diagonal, plus the ratio of total speaking times, mapped to 0–100;
+  - **overall** — their mean.
+  Scores are a practice guide, not a pronunciation grade; the screen says so once.
+- Tests use synthetic signals: tones and sweeps with known F0, a voiced signal against a time-stretched and pitch-shifted copy
+  (high scores), against a reversed contour (low intonation score).
+
+### 18.6 Whisper (`extensions/native-whisper`, MIT)
+
+- A Rust `cdylib` using `whisper-rs` (Unlicense) with whisper.cpp (MIT) compiled in: Metal on macOS, CPU elsewhere, OpenMP off.
+  whisper.cpp's voice activity detection with the Silero VAD model (MIT, about 1 MB, shipped in the package) skips silence and
+  music, which cuts hallucinated text.
+- **Models** (ggml, MIT), downloaded on demand from the whisper.cpp model repository with pinned `sha256` and size:
+  `tiny` (q5_1), `base` (q5_1), `small` (q5_1), and `medium` (q5_0, desktop only). Defaults: `small` on desktop, `base` on
+  Android. Settings: model, threads, GPU on/off (macOS), VAD on/off; the settings panel shows each model's size, downloads,
+  deletes, and a 30-second benchmark that gives "about N minutes per hour of audio" on this device.
+- **Transcribing:** PCM is read in chunks of about 10 minutes through `host->pcm`, each chunk cut at the quietest 1 s within the
+  last 30 s, timestamps offset back; segments become cues. Language = the work's language id when it is a 2-letter code
+  Whisper knows, else auto-detect. Cancel stops between whisper segments.
+- **Distribution:** not bundled with the app. A manual CI workflow (`native-extensions.yml`) builds the library for the four
+  targets of §18.1 (macOS as a `lipo` universal binary; Android with the NDK, arm64 only), assembles one `.alext`, and uploads it to
+  a release tagged `ext-native-whisper-<version>`. The app pins it like language data (`{id, version, url, sha256, size}`,
+  §17.3) and Settings → Transcription offers "Install Whisper (≈ N MB)", which downloads it and then runs the normal install
+  with the native warning. Installing from a file works too.
+
+### 18.7 Practice module (`extensions/module-practice`, MIT)
+
+A first-party `module` with one screen (tabs: Practice, Stats, Settings) and two cue actions, "Shadow" and "Dictation",
+that open the screen at that cue. Permissions: `library:read`, `media:read`, `microphone`, `events:read`.
+Picking material: recent works with timing in the current language (`alst.library.works({timed: true})`), then a part;
+the activity walks its cues in order, with previous/next and "Open in reader".
+
+- **Shadowing:** mode "listen, then repeat" (default) or "speak along" (records while the cue plays; headphones advised).
+  Native speed 0.75×/1×. Per cue: play native, record, play back yours or both one after the other; a chart draws both aligned
+  pitch contours (native solid, yours dashed, level as a faint band) with the three scores. Settings: mode, speed, auto-advance,
+  keep the last 3 recordings per cue (or 1, or none after leaving the cue), "Delete all recordings" with the space used.
+- **Dictation:** the cue plays (replays counted); the user types what they heard; Check shows a word-level diff against the
+  cue text. Both texts go through the language's tokenizer (`alst.core.tokenize`); a word counts as right when its normalized
+  form matches or, where the tokenizer gives readings (Japanese), the readings match after katakana→hiragana, so kana answers
+  for kanji words count. Punctuation, case and width are ignored. Languages without spaces also show a character diff. Score =
+  right words / cue words.
+- **Minimal pairs:** language extensions contribute sets: `{sets: [{id, title, description, items: [{a, b, glossA?, glossB?,
+  audioA?, audioB?}]}]}` (audio paths relative to the extension). A round is 20 items, weighted toward items missed before: one
+  of the two words plays (shipped audio if present, else TTS), the user picks A or B, then can replay both. Sets that need
+  recorded audio (for example Japanese pitch-accent pairs) set `"needsAudio": true` and are hidden without it.
+  First-party sets (about 20 items each, written for M11): **es** r/rr, stress (papa/papá; término/termino/terminó as pairs),
+  n/ñ; **ja** long vowels, geminate っ, ん before a vowel; **ko** plain/tense/aspirated stops and affricates (달/딸/탈), ㅓ/ㅗ.
+- **TTS** (`alst.tts.*`): desktop uses the webview's `speechSynthesis`; Android uses a small Kotlin plugin over
+  `android.speech.tts.TextToSpeech` (the Android WebView has no `speechSynthesis`). When no voice exists for the language, the
+  activity explains where to add one (macOS Spoken Content, Windows speech language packs, Android "Speech services" language
+  data). Linux may have none (WebKitGTK); then only sets with audio work.
+- **Results** are the module's own events (synced, §4.3): `module.practice/shadow {workId, partId, cue: {start, end},
+  scores: {intonation, rhythm, overall}, ms}`, `module.practice/dictation {workId, partId, cue, accuracy, replays}`,
+  `module.practice/pairs {language, set, item, played, chosen, correct}`. **Stats:** minutes practised per day, shadowing scores
+  over time, dictation accuracy, minimal-pair accuracy per set.
+
+### 18.8 Repository and licences
+
+New: `crates/alst-audio`, `extensions/native-whisper` (its Rust crate is outside the workspace's default members so
+`cargo test --workspace` does not build whisper.cpp; it has its own CI job), `extensions/module-practice`,
+`sdk/native/` (header and helper crate, MIT), the Android TTS plugin under `src-tauri`. New dependencies: `libloading` (ISC),
+`symphonia` (MPL-2.0), `rubato` (MIT), `whisper-rs` (Unlicense) / whisper.cpp (MIT, extension only), `cpal` (Apache-2.0, only
+if §18.4's fallback is needed). Whisper and Silero models are MIT; their licences ship in the extension package.
+
+### 18.9 Out of scope for M11
+
+iOS (M10, postponed); forced alignment of existing untimed transcripts; word-level timestamps; speaking prompts with
+transcription of the user's speech; live (streaming) transcription; diarization; per-phoneme pronunciation scoring; Opus
+decoding in the core; linking practice results to SRS scheduling; a store or catalogue for third-party native extensions.
+
+### 18.10 Implementation notes (M11)
+
+Written by the build: the step 1 spike results (microphone capture and native loading per platform), and what the build
+settled beyond §18.1–18.9.
