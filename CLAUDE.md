@@ -25,3 +25,17 @@ Targets Windows, macOS, Linux, Android; iOS later. Peer-to-peer LAN sync. Everyt
 - Prefer scaffolding tools (`create-tauri-app`, `cargo new`) over hand-writing boilerplate.
 - Run tests instead of re-reading code to check work.
 - Keep sessions to one milestone step; summarize state in the roadmap before ending.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default role names, recorded on each issue's `Status:` line. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root, alongside `docs/SPEC.md`. See `docs/agents/domain.md`.
