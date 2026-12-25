@@ -79,7 +79,7 @@ text last read, else of the newest item, else the first installed. An open text 
 the pack's language, so that its items show.
 
 **Options per device** (`options.svelte.ts`, `localStorage`, never synced, since a phone and a computer differ): the active language,
-`menu` (`top`, `side`), `libraryView` (`list`, `covers`).
+`menu` (`top`, `side`), `libraryView` (`list`, `covers`), `quiet` (`off`, `on`, §3.2).
 
 **Where the learner is** (`route.svelte.ts`) lives in the browser history: place, section of Settings, open part, extension screen on top.
 Android's Back goes one step back, and leaves the app only from the first one. Going to the next part is not a step, so Back
@@ -99,6 +99,40 @@ look does not touch their logic. `--frame-top/left/bottom` say how much of the w
 | `--ok`, `--warn`, `--danger`, `--on-danger`, `--shade`, `--shadow` | states, and what lies behind and under a dialog |
 | `--s0`…`--s5`, `--role-*`, `--c-*` | word statuses, render hints (§6.9.6.1), covers |
 | `--sp-1`…`--sp-6`, `--t-xs`…`--t-xl`, `--r-ctl`, `--r-box`, `--ctl-h`, `--ui`, `--read` | spacing, type sizes, corners, height of a control, fonts |
+
+### 3.2 Home and today's plan (M12)
+
+From top to bottom: the Continue card (the only filled button), Today's plan, rows of covers ("Also started", "Waiting on the shelf"; what
+the card and the open steps name is left out), and the last seven days. All of it is about the active language.
+
+**Data:** one command, `home_overview` (`alst_srs::today::overview`): the works with the learner's place, time per day, what was done today, paces, due
+cards, words without a meaning. It uses the stored `word_count` and never tokenizes. 300 works with 5,000 parts, 5,000 cards and 30,000
+events take about 60 ms (release build). The lines at the learner's place and the number of new words come after (`part_glance`), for one part only.
+Home asks again on sync, on core events, when the due count changes and when the window comes back.
+
+**The plan** is made in `ui/src/lib/plan.ts`, without DOM, store or clock:
+- 5, 15 or 30 minutes: due cards (at most a third of the time if there is something to read), then one or two items, and at 30 minutes shadowing
+  5 lines. The first item is that of the Continue card; then reading and listening take turns. Time a short item leaves over goes to the other.
+- A recording is listened to; its transcript is read only in Quiet, after other texts. Sound without a text can only be listened to.
+- "Change" puts the next item in place of a step's (same kind first, coming round again). "Do this now" puts the step first and starts it.
+  Reading and listening open the reader at the learner's place, paused; reviews and meanings open Review, shadowing Practice at the line of that place.
+- A step is **done** by what was recorded since it was planned: answers in Review, words the place moved on or seconds listened (80% is enough, as
+  the goals are estimates) or a finished work, lines shadowed, meanings added. It stays done. Reading on another device counts once synced.
+- The plan is kept per language on this device (`localStorage`, `home.plan.<language>`) for one learning day, which starts when the decks' day
+  does (§11.3; the earliest, or 4:00 without decks). A new day makes a new plan of the same length. A step whose work is gone, or that has
+  nothing left to do, makes the open steps anew.
+
+**Estimates:** reading speed is the median of the last 30 finished parts without sound (at least 3 of 50 words or more, at 15 to 400 words a
+minute; else 80), time per card the mean of the last 200 answers, each at most a minute (at least 20; else 12 s). Shadowing
+counts a minute per line and a meaning 20 s: neither is measured. Word counts are rounded to two figures.
+
+**The week** adds up answers (at most a minute each), `media.listen`, finished parts (`part.read`, no longer than 15 words a minute would take), and `ms` of
+exercises (§4.3; at most 5 minutes each). A part both read and heard on a day counts once, with the longer time. Time in a part that was not finished is not
+recorded, and the chart says so.
+
+**Quiet** lasts until it is switched off, for all languages. It plans no listening or shadowing (adding meanings instead) and mutes Review by writing `"quiet"`
+to the mute of the extension behind Review (`storage.local`, key `audio.muted`, §11.9). Switching it off clears only that value, so a mute the learner
+set stays. Turning the sound on in Review ends Quiet.
 
 ## 4. Data model
 
@@ -166,7 +200,8 @@ Append-only, never updated. It records what happened, so future modules (statist
 | `review`, `review.undo`, `review.state` | see §11.6 and §11.11 (M9) |
 | `exposure` | `{concept_ids, part_id}` (M9, §11.6) |
 
-Extensions may emit events namespaced by their id (`<ext-id>/<type>`).
+Extensions may emit events namespaced by their id (`<ext-id>/<type>`). A numeric `ms` in the payload is the time an exercise took and counts in
+Home's week; an event of type `<ext-id>/shadow` is one line shadowed (§3.2).
 
 ### 4.4 Change capture (for sync)
 
@@ -1334,6 +1369,9 @@ Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
   mutes everything; the choice is per device (`alst.storage.local`, key `audio.muted`). Before the first sound of a session
   (each time a deck is opened) the button pulses with "Audio in 3…"; muting, leaving or moving to another side cancels it,
   and another side starts its own countdown. Pressing a card's own play button needs no countdown. The rules are in `audio.js`.
+- **Opened by Home (M12, §3.2),** with an `open` event: `{view: "review"}` starts the deck that has cards (the deck list when several have, a
+  waiting session goes on), `{view: "meanings"}` goes to the words without a meaning. The mute is read again whenever the screen comes into view;
+  `"quiet"` means muted by Quiet, and the speaker replaces it.
 - **Browse:** search notes and cards by text, deck, tag, state; edit fields; suspend, delete, move.
 - **Stats:** due forecast (30 days), reviews per day, true retention, cards by state.
 - **Import / export** of `.apkg`.

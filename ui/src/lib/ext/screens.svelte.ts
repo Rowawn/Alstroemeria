@@ -7,7 +7,9 @@ export const screens = $state<{
   overlay: { extId: string; screenId: string; payload: unknown; nonce: number } | null;
   /** A pending request for a file from an extension. */
   filePrompt: { extId: string; accept: string; resolve: (v: { uploadId: string; name: string } | null) => void } | null;
-}>({ overlay: null, filePrompt: null });
+  /** What Home asked the screen of a place to open (its `open` event). */
+  asked: Partial<Record<"review" | "practice", { payload: unknown; nonce: number }>>;
+}>({ overlay: null, filePrompt: null, asked: {} });
 
 let nonce = 0;
 
@@ -19,6 +21,12 @@ export function openPart(partId: string, start?: number) {
 export function openScreen(extId: string, screenId: string, payload: unknown) {
   screens.overlay = { extId, screenId, payload, nonce: ++nonce };
   route.overlay();
+}
+
+/** Go to Review or Practice and have its screen open something there. */
+export function openPlace(place: "review" | "practice", payload: unknown) {
+  screens.asked[place] = { payload, nonce: ++nonce };
+  route.open(place);
 }
 
 export function closeScreen() {

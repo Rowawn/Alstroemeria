@@ -247,10 +247,46 @@ async function uploadMedia(file: File, onProgress?: (fraction: number) => void):
 /** URL the webview can play a media-store file from (`alstmedia://` protocol, SPEC §8). */
 export const mediaUrl = (hash: string) => convertFileSrc(hash, "alstmedia");
 
+/** Where the learner is in a work, as Home needs it (`alst_srs::today`). */
+export type HomeWork = {
+  id: string;
+  title: string;
+  kind: string;
+  createdAt: number;
+  words: number;
+  partCount: number;
+  partId: string;
+  partTitle: string | null;
+  partIndex: number;
+  offset: number;
+  wordsBefore: number;
+  media: boolean;
+  timed: boolean;
+  mediaMs: number | null;
+  mediaLeftMs: number | null;
+  finished: boolean;
+  readAt: number | null;
+};
+type Pace = { value: number; own: boolean };
+export type HomeOverview = {
+  day: number;
+  works: HomeWork[];
+  week: number[];
+  wordsPerMinute: Pace;
+  secondsPerCard: Pace;
+  reviews: number;
+  shadowed: number;
+  listened: Record<string, number>;
+  due: number;
+  held: number;
+};
+
 const bytesOf = async (file: Blob) => new Uint8Array(await file.arrayBuffer());
 
 /** Commands run side by side, so what reads or moves the learner's place waits for a reader that is still saving it. */
 let placeSaved: Promise<unknown> = Promise.resolve();
+let listenLogged: Promise<unknown> = Promise.resolve();
+const tz = () => -new Date().getTimezoneOffset();
 
 export const api = {
   languages: () => invoke<Language[]>("list_languages"),
@@ -311,7 +347,11 @@ export const api = {
   podcastImport: (language: string, feedUrl: string, guid: string) => invoke<Work>("podcast_import", { language, feedUrl, guid }),
   ytdlpStatus: () => invoke<{ available: boolean; version: string | null }>("ytdlp_status"),
   importYoutube: (language: string, url: string) => invoke<Work>("import_youtube", { language, url }),
-  logListen: (partId: string, seconds: number) => invoke<void>("log_listen", { partId, seconds }),
+  logListen: (partId: string, seconds: number) => {
+    const log = invoke<void>("log_listen", { partId, seconds });
+    listenLogged = log.catch(() => {});
+    return log;
+  },
   partView: (partId: string) => placeSaved.then(() => invoke<PartView>("get_part_view", { partId })),
   openTerm: (language: string, text: string, logLookup: boolean) =>
     invoke<TermView>("open_term", { language, text, logLookup }),
@@ -323,7 +363,10 @@ export const api = {
   dictMeta: (language: string, term: string, mode: "freq" | "pitch", reading?: string) =>
     invoke<MetaResult[]>("dict_meta", { language, term, reading: reading ?? null, mode }),
   /** How many cards Review would ask right now in a language, cards of decks without a language included. */
-  reviewDue: (language: string) => invoke<number>("review_due", { language, tz: -new Date().getTimezoneOffset() }),
+  reviewDue: (language: string) => invoke<number>("review_due", { language, tz: tz() }),
+  home: (language: string) =>
+    Promise.all([placeSaved, listenLogged]).then(() => invoke<HomeOverview>("home_overview", { language, tz: tz() })),
+  glance: (partId: string, offset: number) => invoke<{ text: string; newWords: number }>("part_glance", { partId, offset }),
   finishPart: (partId: string, markKnown: boolean, durationMs: number) =>
     invoke<{ marked: number; undo: string | null }>("finish_part", { partId, markKnown, durationMs }),
   undoFinish: (undo: string) => invoke<number>("undo_finish", { undo }),

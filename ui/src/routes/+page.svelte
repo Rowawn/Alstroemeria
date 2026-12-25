@@ -155,7 +155,9 @@
     {:else}
       <ReimportNotice onOpen={() => route.open("settings", "dictionaries")} />
       {#if place === "home"}
-        <Home {language} onOpen={(id) => route.read(id)} />
+        {#key active}
+          <Home {language} {places} onOpen={(id) => route.read(id)} />
+        {/key}
       {:else if place === "library"}
         <Library {languages} language={active} onOpen={(id) => route.read(id)} />
       {:else if place === "settings"}
@@ -175,7 +177,7 @@
       {#if opened[p] && screen}
         {#key screenKey(screen)}
           <div class="place" hidden={!here}>
-            <ScreenHost ext={screen.ext} screenId={screen.id} language={active} visible={here && !now.overlay} />
+            <ScreenHost ext={screen.ext} screenId={screen.id} language={active} visible={here && !now.overlay} payload={screens.asked[p]?.payload} nonce={screens.asked[p]?.nonce} />
           </div>
         {/key}
       {:else if here && places}

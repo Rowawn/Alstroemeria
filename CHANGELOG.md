@@ -9,7 +9,10 @@ their own versions.
 ### Added
 - A new frame for the app: Home, Library, Review, Practice and Settings, in a bar on top or a slim sidebar (Settings → Appearance; remembered
   on each device), and a tab bar along the bottom on phones. Review shows how many cards are waiting.
-- Home: continue where you left off, and how many cards are due.
+- Home: continue where you left off, with a plan for the 5, 15 or 30 minutes you have: reviews, reading, listening, shadowing. Each step says
+  what it is, how much and about how long, starts with one click, can be swapped (Change) or taken first (Do this now), and is ticked off
+  when you have done it. Below are covers of what you started or haven't opened yet, and your last seven days.
+- Quiet, on Home: a plan without listening or speaking, and Review without sound on this device.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.
 - On Android, Back goes one step back instead of closing the app.
