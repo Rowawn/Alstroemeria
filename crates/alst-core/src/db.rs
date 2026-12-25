@@ -86,6 +86,8 @@ mod tests {
                     let tx = other.transaction().unwrap();
                     tx.execute("INSERT INTO local_dict_dicts (title, language, imported_at) VALUES ('d', 'es', 1)", []).unwrap();
                     tx.commit().unwrap();
+                    // SQLite's lock is not fair: with no gap at all, the other side can wait for ever.
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             });
             let saved: Vec<_> = (0..25)
