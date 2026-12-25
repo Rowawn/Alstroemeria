@@ -6,8 +6,20 @@ their own versions.
 
 ## [Unreleased]
 
+### Added
+- Dictionaries can be put in order (arrows in the Dictionaries tab); results in the word window follow it, and it syncs.
+- Review has a speaker button that mutes and unmutes sound on this device. Before the first sound of a session it counts
+  down, "Audio in 3…", so there is time to mute.
+- The word window says "Saved" when a word was saved, and says so if it was not.
+- Extensions: `alst.storage.local`, a key/value store that stays on the device.
+
+### Changed
+- "Finish part" takes one click and opens the next part. "Mark remaining new words as known" now sits beside the button, starts
+  unticked and is remembered on each device; a message says how many words were marked and offers Undo.
+
 ### Fixed
 - Clicking a word no longer pauses for about half a second with large dictionaries installed, and never freezes the window.
+- No more white flash when opening Review, Practice or Whisper, or flipping a card, in dark mode.
 
 ## [0.2.0] - 2026-11-07
 

@@ -231,7 +231,7 @@ fn reconcile(ctx: &Arc<SyncCtx>) {
     let mut changed: Vec<&str> = Vec::new();
     if let Ok(mut conn) = alst_core::db::open(&state.db_path) {
         match alst_dict::reconcile(&mut conn, &dicts, &deleted_dicts, &state.media) {
-            Ok(r) if !r.imported.is_empty() || r.removed > 0 => changed.push("dictionaries"),
+            Ok(r) if !r.imported.is_empty() || r.removed > 0 || r.reordered => changed.push("dictionaries"),
             Ok(_) => {}
             Err(e) => eprintln!("sync: dictionaries: {e}"),
         }

@@ -469,6 +469,7 @@ async fn import_dictionary(state: State<'_, AppState>, request: Request<'_>) -> 
         s.put_dictionary(&hash, &info.title, info.revision.as_deref(), &language).map_err(err)?;
         alst_dict::set_source(&conn, info.id, &hash).map_err(err)?;
         info.source_id = Some(hash);
+        alst_dict::apply_order(&conn).map_err(err)?; // a dictionary imported again takes its old place
         Ok(info)
     })
     .await
@@ -493,6 +494,12 @@ fn delete_dictionary(state: State<AppState>, id: i64) -> Res<()> {
 #[tauri::command(async)]
 fn set_dictionary_enabled(state: State<AppState>, id: i64, enabled: bool) -> Res<()> {
     alst_dict::set_enabled(state.store()?.local_conn(), id, enabled).map_err(err)
+}
+
+/// The order dictionaries appear in, in Settings and in results. Synced (SPEC §7).
+#[tauri::command(async)]
+fn set_dictionary_order(state: State<AppState>, ids: Vec<i64>) -> Res<()> {
+    alst_dict::set_order(&mut *state.store()?, &ids).map_err(err)
 }
 
 /// Dictionary entries for the start of `text` with conjugation handling (SPEC §16.6).
@@ -710,6 +717,7 @@ pub fn run() {
             list_dictionaries,
             delete_dictionary,
             set_dictionary_enabled,
+            set_dictionary_order,
             lookup_dict,
             lookup_scan,
             dict_meta,

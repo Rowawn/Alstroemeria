@@ -593,6 +593,12 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
   `kanji_bank_*.json`) is the primary import format. It covers JMdict, pitch accent and frequency
   data, and many Korean and Chinese dictionaries. Imported into `local_dict_*` tables with an
   index on headword and reading.
+- **Order (M12):** the user orders dictionaries in the Dictionaries tab; `lookup`, `lookup_scan` (between equal matches, and
+  inside each match) and `meta` follow it. It is one list for all languages in the synced setting `dictionaries.order`:
+  `[{source, title}]`, matched by `dictionaries` row id and title, then by title alone, so it also fits the same dictionary
+  imported separately elsewhere or imported again. Each device derives `local_dict_dicts.position` (migration 0009) from it
+  after a reorder, an import and a sync; dictionaries the list doesn't mention come last, in import order. Disabled
+  dictionaries keep their place.
 - **URL lookups** (`###` placeholder) open in an embedded view or the system browser.
 - Dictionary *configuration* syncs; dictionary *data* is imported per device. Data files can
   optionally sync as media.

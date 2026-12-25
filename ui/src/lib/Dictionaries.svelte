@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { sync } from "./sync.svelte";
   import { api, type DictInfo, type Language } from "./api";
 
@@ -30,6 +30,41 @@
     }
   }
 
+  /** The next dictionary of the same language in that direction: results never mix languages, so the others don't count. */
+  function neighbour(i: number, by: -1 | 1): number {
+    for (let k = i + by; k >= 0 && k < dicts.length; k += by) if (dicts[k].language === dicts[i].language) return k;
+    return -1;
+  }
+
+  let list: HTMLUListElement | undefined = $state();
+  let moved = $state("");
+  let saving: Promise<void> = Promise.resolve(); // one at a time, so that the last move is the one that stays
+  async function move(i: number, by: -1 | 1) {
+    const k = neighbour(i, by);
+    if (k < 0) return;
+    const d = dicts[i];
+    const order = [...dicts];
+    [order[i], order[k]] = [order[k], order[i]];
+    dicts = order;
+    error = "";
+    try {
+      const ids = order.map((x) => x.id);
+      const mine = saving.then(() => api.setDictionaryOrder(ids));
+      saving = mine.catch(() => {});
+      await mine;
+      const same = order.filter((x) => x.language === d.language);
+      moved = `${d.title} is now number ${same.indexOf(d) + 1} of ${same.length}`;
+    } catch (e) {
+      error = `The order was not saved: ${e}`;
+      await refresh();
+    }
+    // The row moved, so the focus went with its old place: give it back, so a key can be pressed again.
+    await tick();
+    const row = list?.children[dicts.findIndex((x) => x.id === d.id)];
+    const buttons = [...(row?.querySelectorAll<HTMLButtonElement>(".order button") ?? [])];
+    (buttons[by === -1 ? 0 : 1]?.disabled ? buttons[by === -1 ? 1 : 0] : buttons[by === -1 ? 0 : 1])?.focus();
+  }
+
   let seenTick = sync.tick;
   $effect(() => {
     const t = sync.tick;
@@ -51,9 +86,14 @@
 {#if dicts.length === 0}
   <p class="muted">No dictionaries imported. Online lookup links in the term editor still work.</p>
 {:else}
-  <ul>
-    {#each dicts as d (d.id)}
+  <p class="muted">Results in the word window follow this order.</p>
+  <ul bind:this={list}>
+    {#each dicts as d, i (d.id)}
       <li class="row">
+        <span class="order">
+          <button aria-label={`Move ${d.title} up`} title="Move up" disabled={neighbour(i, -1) < 0} onclick={() => move(i, -1)}>↑</button>
+          <button aria-label={`Move ${d.title} down`} title="Move down" disabled={neighbour(i, 1) < 0} onclick={() => move(i, 1)}>↓</button>
+        </span>
         <label>
           <input
             type="checkbox"
@@ -81,6 +121,7 @@
       </li>
     {/each}
   </ul>
+  <p class="announce" role="status">{moved}</p>
 {/if}
 
 <h2>Import</h2>
@@ -93,8 +134,8 @@
   </label>
   <input type="file" accept=".zip,application/zip" onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)} required />
   <button class="primary" type="submit" disabled={busy || !file}>{busy ? "Importing… (large dictionaries take a while)" : "Import"}</button>
-  {#if error}<p class="error">{error}</p>{/if}
 </form>
+{#if error}<p class="error" role="alert">{error}</p>{/if}
 
 <style>
   ul {
@@ -108,6 +149,21 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
+  }
+  .order {
+    display: inline-flex;
+    gap: 0.2rem;
+  }
+  .order button {
+    min-width: 2.6rem;
+    min-height: 2.6rem;
+  }
+  .announce {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   .warn {
     color: var(--role-warn);

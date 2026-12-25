@@ -267,6 +267,7 @@ export const api = {
     invoke<DictInfo>("import_dictionary", await bytesOf(file), { headers: { "x-language": language } }),
   deleteDictionary: (id: number) => invoke<void>("delete_dictionary", { id }),
   setDictionaryEnabled: (id: number, enabled: boolean) => invoke<void>("set_dictionary_enabled", { id, enabled }),
+  setDictionaryOrder: (ids: number[]) => invoke<void>("set_dictionary_order", { ids }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   exportTsv: (language: string, minStatus: number, maxStatus: number) =>
     invoke<{ tsv: string; count: number }>("export_tsv", { language, minStatus, maxStatus }),

@@ -7,8 +7,8 @@
 //! Not handled: `kanji_bank`, media.
 
 use alst_text::deinflect::Deinflector;
-use rusqlite::{Connection, params};
-use serde::Serialize;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
@@ -19,6 +19,8 @@ pub enum Error {
     Format(String),
     #[error("database: {0}")]
     Db(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Core(#[from] alst_core::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -136,6 +138,8 @@ pub fn set_source(conn: &Connection, id: i64, source: &str) -> Result<()> {
 /// What `reconcile` did.
 #[derive(Debug, Default)]
 pub struct Reconciled {
+    /// The user's dictionary order changed on another device.
+    pub reordered: bool,
     /// Titles imported from an archive that arrived by sync.
     pub imported: Vec<String>,
     /// Local indexes removed because the dictionary was deleted on another device.
@@ -166,6 +170,7 @@ pub fn reconcile(conn: &mut Connection, live: &[alst_core::DictionaryRow], delet
             Err(e) => out.errors.push(format!("{}: {e}", d.title)),
         }
     }
+    out.reordered = apply_order(conn)?;
     Ok(out)
 }
 
@@ -312,7 +317,7 @@ fn flatten_into(v: &Value, out: &mut String) {
 
 pub fn list(conn: &Connection) -> Result<Vec<DictInfo>> {
     let mut stmt =
-        conn.prepare("SELECT id, title, revision, language, enabled, entry_count, rules_imported, (SELECT count(*) FROM local_dict_meta m WHERE m.dict_id = local_dict_dicts.id), source_id FROM local_dict_dicts ORDER BY id")?;
+        conn.prepare("SELECT id, title, revision, language, enabled, entry_count, rules_imported, (SELECT count(*) FROM local_dict_meta m WHERE m.dict_id = local_dict_dicts.id), source_id FROM local_dict_dicts ORDER BY position, id")?;
     let rows = stmt.query_map([], |r| {
         Ok(DictInfo {
             id: r.get(0)?,
@@ -327,6 +332,63 @@ pub fn list(conn: &Connection) -> Result<Vec<DictInfo>> {
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// Synced setting with the user's dictionary order, one list for all languages (SPEC §7).
+const ORDER_SETTING: &str = "dictionaries.order";
+/// `position` of a dictionary the order doesn't mention: the column's default (migration 0009).
+const UNORDERED: i64 = 1_000_000;
+
+/// How the order names a dictionary: by its synced row where it has one, and by title, so the entry also fits the same
+/// dictionary imported separately on another device, or imported again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct OrderEntry {
+    source: Option<String>,
+    title: String,
+}
+
+/// Local dictionaries in their current order: `(id, entry)`.
+fn ordered(conn: &Connection) -> Result<Vec<(i64, OrderEntry)>> {
+    let mut stmt = conn.prepare("SELECT id, source_id, title FROM local_dict_dicts ORDER BY position, id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, OrderEntry { source: r.get(1)?, title: r.get(2)? })))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+fn saved_order(conn: &Connection) -> Result<Vec<OrderEntry>> {
+    let text: Option<String> =
+        conn.query_row("SELECT value FROM settings WHERE id = ?1 AND deleted = 0", [ORDER_SETTING], |r| r.get(0)).optional()?;
+    Ok(text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+}
+
+/// Save a new order: `ids` first, then any local dictionary it leaves out. Entries for dictionaries that only other
+/// devices have are kept, at the end.
+pub fn set_order(store: &mut alst_core::Store, ids: &[i64]) -> Result<()> {
+    let conn = store.local_conn();
+    let mut local = ordered(conn)?;
+    local.sort_by_key(|(id, _)| ids.iter().position(|x| x == id).unwrap_or(usize::MAX)); // stable: the rest keep their order
+    let mut order: Vec<OrderEntry> = local.into_iter().map(|(_, e)| e).collect();
+    for e in saved_order(conn)? {
+        if !order.iter().any(|o| o.title == e.title) {
+            order.push(e);
+        }
+    }
+    let value = serde_json::to_value(order).map_err(fmt)?;
+    store.set_setting(ORDER_SETTING, &value)?;
+    apply_order(store.local_conn())?;
+    Ok(())
+}
+
+/// Bring local positions in line with the synced order: after an import, and after sync. Returns whether any changed.
+pub fn apply_order(conn: &Connection) -> Result<bool> {
+    let saved = saved_order(conn)?;
+    let mut changed = 0;
+    for (id, e) in ordered(conn)? {
+        let at = saved.iter().position(|s| *s == e).or_else(|| saved.iter().position(|s| s.title == e.title));
+        // One the order doesn't mention goes last, also if an earlier order did mention it.
+        let at = at.map_or(UNORDERED, |i| i as i64);
+        changed += conn.execute("UPDATE local_dict_dicts SET position = ?1 WHERE id = ?2 AND position <> ?1", params![at, id])?;
+    }
+    Ok(changed > 0)
 }
 
 /// The synced row id of a local dictionary, if it has one.
@@ -349,11 +411,11 @@ pub fn set_enabled(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
 const LOOKUP_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary
      FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
      WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading = ?3))
-     ORDER BY d.id, e.score DESC, e.id LIMIT ?4";
+     ORDER BY d.position, d.id, e.score DESC, e.id LIMIT ?4";
 const FORM_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary, e.rules
      FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
      WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading IN (?2, ?3, ?4)))
-     ORDER BY d.id, e.score DESC, e.id LIMIT 60";
+     ORDER BY d.position, d.id, e.score DESC, e.id LIMIT 60";
 
 /// Exact headword (case-insensitive) or reading matches in the enabled dictionaries of `language`,
 /// in dictionary order, then by score.
@@ -397,7 +459,7 @@ pub fn meta(conn: &Connection, language: &str, term: &str, reading: Option<&str>
          FROM local_dict_meta m JOIN local_dict_dicts d ON d.id = m.dict_id
          WHERE d.enabled = 1 AND d.language = ?1 AND m.term = ?2 AND m.mode = ?3
            AND (?4 IS NULL OR m.reading = '' OR m.reading = ?4)
-         ORDER BY d.id, m.id",
+         ORDER BY d.position, d.id, m.id",
     )?;
     let rows = stmt.query_map(params![language, term, mode, reading], |r| {
         let data: String = r.get(5)?;
@@ -481,7 +543,9 @@ fn frequency(conn: &Connection, language: &str, term: &str, reading: &str) -> Re
 /// shorter ones. Sorted by match length, then frequency, then dictionary order.
 pub fn lookup_scan(conn: &Connection, language: &str, deinflector: Option<&Deinflector>, text: &str, max_len: usize) -> Result<Vec<ScanResult>> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut out: Vec<(ScanResult, i64)> = Vec::new(); // (result, first dict id)
+    let rank: HashMap<i64, usize> = ordered(conn)?.into_iter().enumerate().map(|(i, (id, _))| (id, i)).collect();
+    let rank = |id: i64| rank.get(&id).copied().unwrap_or(usize::MAX);
+    let mut out: Vec<(ScanResult, usize)> = Vec::new(); // (result, rank of its first dictionary)
     let mut cache: HashMap<String, Vec<Row>> = HashMap::new();
     let mut hits = 0;
     for len in (1..=chars.len().min(max_len)).rev() {
@@ -542,7 +606,9 @@ pub fn lookup_scan(conn: &Connection, language: &str, deinflector: Option<&Deinf
         }
         for mut f in found {
             f.frequency = frequency(conn, language, &f.lemma, &f.reading)?;
-            let first_dict = f.entries.iter().map(|e| e.dict_id).min().unwrap_or(0);
+            // Entries were collected form by form; within a dictionary they keep that order.
+            f.entries.sort_by_key(|e| rank(e.dict_id));
+            let first_dict = f.entries.first().map_or(usize::MAX, |e| rank(e.dict_id));
             out.push((f, first_dict));
         }
         hits += 1;
@@ -782,6 +848,63 @@ mod tests {
             assert!(!plan.contains("local_dict_entries_dict") && !plan.contains("SCAN e"), "{plan}");
             assert!(plan.contains("local_dict_entries_term") && plan.contains("local_dict_entries_reading"), "{plan}");
         }
+    }
+
+    fn small(title: &str, rows: &str) -> Vec<u8> {
+        make_zip(&[
+            ("index.json", &format!(r#"{{"title":"{title}","format":3}}"#)),
+            ("term_bank_1.json", rows),
+            ("term_meta_bank_1.json", r#"[["食べる","freq",{"reading":"たべる","frequency":5}]]"#),
+        ])
+    }
+
+    #[test]
+    fn results_follow_the_users_dictionary_order() {
+        let path = std::env::temp_dir().join(format!("alst-dict-order-{}.db", alst_core::store::new_id()));
+        let mut store = alst_core::Store::open(&path).unwrap();
+        let mut conn = alst_core::db::open(&path).unwrap();
+        let mut add = |title: &str, rows: &str| import(&mut alst_core::db::open(&path).unwrap(), &small(title, rows), "ja", 1).unwrap().id;
+        let a = add("A", r#"[["食べる","たべる","","v1",1,["a: eat"],1,""],["橋","はし","","",1,["a: bridge"],2,""]]"#);
+        let b = add("B", r#"[["食べる","たべる","","v1",1,["b: eat"],1,""],["箸","はし","","",1,["b: chopsticks"],2,""]]"#);
+        let c = add("C", r#"[["食べる","たべる","","v1",1,["c: eat"],1,""]]"#);
+        let titles = |r: &[LookupResult]| r.iter().map(|x| x.dict_title.clone()).collect::<String>();
+        let all = |conn: &Connection| {
+            [
+                titles(&lookup(conn, "ja", "食べる", 10).unwrap()),
+                titles(&scan(conn, "食べました")[0].entries),
+                meta(conn, "ja", "食べる", None, "freq").unwrap().iter().map(|m| m.dict_title.clone()).collect::<String>(),
+                list(conn).unwrap().iter().map(|d| d.title.clone()).collect::<String>(),
+            ]
+        };
+        let hashi = |conn: &Connection| scan(conn, "はし").iter().map(|r| r.lemma.clone()).collect::<String>();
+        assert_eq!(all(&conn), ["ABC"; 4], "import order until the user changes it");
+        assert_eq!(hashi(&conn), "橋箸");
+
+        set_order(&mut store, &[c, b, a]).unwrap();
+        assert_eq!(all(&conn), ["CBA"; 4]);
+        assert_eq!(hashi(&conn), "箸橋", "equal matches: the higher dictionary first");
+        assert_eq!(titles(&lookup(&conn, "ja", "食べる", 1).unwrap()), "C", "the limit keeps the top dictionary");
+
+        set_order(&mut store, &[b]).unwrap();
+        assert_eq!(all(&conn), ["BCA"; 4], "dictionaries left out keep their order");
+        // New dictionaries go last; importing one again (now with a stored archive) takes its old place.
+        delete(&conn, b).unwrap();
+        add("D", r#"[["食べる","たべる","","v1",1,["d: eat"],1,""]]"#);
+        let again = add("B", r#"[["食べる","たべる","","v1",1,["b: eat"],1,""]]"#);
+        set_source(&conn, again, "hash-b").unwrap();
+        assert_eq!(all(&conn), ["CADB"; 4]);
+        // `reconcile` applies the order, as after a sync that brought a new one.
+        let media = alst_core::media::MediaDir::new(path.with_extension("media"));
+        assert!(reconcile(&mut conn, &[], &[], &media).unwrap().reordered);
+        assert_eq!(all(&conn), ["BCAD"; 4]);
+        assert!(!apply_order(&conn).unwrap(), "nothing left to do");
+        // An order from another device that doesn't know B: it leaves its old place and goes last.
+        let others: Vec<_> = saved_order(&conn).unwrap().into_iter().filter(|e| e.title != "B").collect();
+        store.set_setting(ORDER_SETTING, &serde_json::to_value(others).unwrap()).unwrap();
+        assert!(apply_order(&conn).unwrap());
+        assert_eq!(all(&conn), ["CADB"; 4]);
+        drop((store, conn));
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]
