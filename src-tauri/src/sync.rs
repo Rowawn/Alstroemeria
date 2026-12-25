@@ -2,10 +2,12 @@
 //! exposes the Devices commands. The protocol and the data merge live in `alst-sync` and `alst-core`.
 
 use crate::{AppState, Res, err};
+use alst_sync::Failure;
 use alst_sync::discovery::{Advert, Discovered, Discovery};
+use alst_sync::failure::{Problem, Tracker};
 use alst_sync::peers::{self, MediaPolicy};
 use alst_sync::service::{Observer, PairedDevice, QrPayload, Service};
-use alst_sync::session::Outcome;
+use alst_sync::session::{Outcome, Role};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -19,23 +21,14 @@ const PERIODIC: Duration = Duration::from_secs(600);
 /// Don't start another background sync with one device sooner than this (mDNS re-announces often).
 const COOLDOWN: Duration = Duration::from_secs(45);
 
-#[derive(Default, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Status {
-    /// `idle`, `syncing` or `error`.
-    state: &'static str,
-    message: Option<String>,
-    last_synced_at: Option<i64>,
-}
-
 pub struct SyncCtx {
     app: AppHandle,
     service: Service,
     discovery: Option<Discovery>,
-    status: Mutex<Status>,
+    last_synced: Mutex<Option<i64>>,
     syncing: Mutex<HashSet<String>>,
-    /// Devices the user asked to sync with: their failures are shown, background ones are quiet.
-    manual: Mutex<HashSet<String>>,
+    /// Failed syncs: what to show, and when to try again (SPEC §9.8).
+    tracker: Mutex<Tracker>,
     last_attempt: Mutex<HashMap<String, Instant>>,
     assets: Mutex<Option<(usize, usize)>>,
 }
@@ -67,30 +60,18 @@ impl Observer for Obs {
         }
     }
 
-    fn sync_finished(&self, site_id: &str, result: &Result<Outcome, String>) {
+    fn sync_finished(&self, site_id: &str, role: Role, result: &Result<Outcome, Failure>) {
         let Some(c) = self.ctx() else { return };
         lock(&c.syncing).remove(site_id);
-        let manual = lock(&c.manual).remove(site_id);
+        // No device names, ids or addresses in the log.
         match result {
-            Ok(o) => eprintln!("sync: with {} ok in {} ms (sent {} rows, received {} rows)", o.peer.name, o.elapsed_ms, o.sent_rows, o.received_rows),
-            Err(m) => eprintln!("sync: with {site_id} failed: {m}"),
+            Ok(o) => eprintln!("sync: ok in {} ms (sent {} rows, received {} rows)", o.elapsed_ms, o.sent_rows, o.received_rows),
+            Err(f) => eprintln!("sync: failed: {}", f.code()),
         }
         *lock(&c.assets) = None;
-        {
-            let mut st = lock(&c.status);
-            match result {
-                Ok(_) => {
-                    st.state = "idle";
-                    st.message = None;
-                    st.last_synced_at = Some(now_ms());
-                }
-                // A device that simply isn't on the network is not an error worth showing.
-                Err(m) if !manual && m.starts_with("Could not reach") => {}
-                Err(m) => {
-                    st.state = "error";
-                    st.message = Some(m.clone());
-                }
-            }
+        lock(&c.tracker).finished(site_id, role == Role::Responder, result.as_ref().err().copied(), Instant::now());
+        if result.is_ok() {
+            *lock(&c.last_synced) = Some(now_ms());
         }
         c.publish();
         if result.is_ok() {
@@ -130,11 +111,8 @@ impl Observer for Obs {
             if let Some(d) = &c.discovery {
                 let _ = d.set_pairing(false);
             }
+            lock(&c.tracker).forget(&p.site_id);
             let _ = c.app.emit("sync://state", c.overview_json());
-            // The device that initiated pairing also starts the first sync; the other side will be called.
-            let site = p.site_id.clone();
-            let c2 = c.clone();
-            std::thread::spawn(move || c2.sync(&site, false));
         }
     }
 
@@ -152,15 +130,6 @@ impl SyncCtx {
     }
 
     fn publish(&self) {
-        {
-            let busy = !lock(&self.syncing).is_empty();
-            let mut st = lock(&self.status);
-            if busy {
-                st.state = "syncing";
-            } else if st.state == "syncing" {
-                st.state = "idle";
-            }
-        }
         let _ = self.app.emit("sync://state", self.overview_json());
     }
 
@@ -168,13 +137,13 @@ impl SyncCtx {
         self.discovery.as_ref().map(|d| d.addrs_for(site)).unwrap_or_default()
     }
 
-    /// Sync with one paired device now (blocking). `manual` means the user asked: show failures.
-    fn sync(&self, site: &str, manual: bool) {
-        if manual {
-            lock(&self.manual).insert(site.to_string());
+    /// Sync with one paired device now (blocking). `asked`: the user did, so any failure is shown.
+    fn sync(&self, site: &str, asked: bool) -> Result<(), Failure> {
+        if asked {
+            lock(&self.tracker).asked(site);
         }
         lock(&self.last_attempt).insert(site.to_string(), Instant::now());
-        let _ = self.service.sync_with(site, &self.hints(site));
+        self.service.sync_with(site, &self.hints(site)).map(|_| ()).map_err(|e| (&e).into())
     }
 
     fn paired_sites(&self) -> Vec<String> {
@@ -199,11 +168,19 @@ impl SyncCtx {
         let nearby: Vec<Discovered> = self.discovery.as_ref().map(|d| d.list()).unwrap_or_default();
         let syncing = lock(&self.syncing).clone();
         let paired = peers::list_peers(&store).unwrap_or_default();
+        let problems: Vec<Option<Problem>> = {
+            let t = lock(&self.tracker);
+            paired.iter().map(|p| t.problem(&p.site_id, &p.name)).collect()
+        };
+        let trouble = problems.iter().flatten().find(|p| !p.quiet && !p.retrying);
+        let state = if !syncing.is_empty() { "syncing" } else if trouble.is_some() { "error" } else { "idle" };
         let paired_sites: HashSet<&str> = paired.iter().map(|p| p.site_id.as_str()).collect();
         let peers_json: Vec<serde_json::Value> = paired
             .iter()
-            .map(|p| {
+            .zip(&problems)
+            .map(|(p, problem)| {
                 serde_json::json!({
+                    "problem": problem,
                     "siteId": p.site_id, "name": p.name, "fingerprint": alst_sync::noise::fingerprint(&alst_sync::noise::unhex(&p.public_key).unwrap_or_default()),
                     "online": nearby.iter().any(|d| d.site_id == p.site_id),
                     "syncing": syncing.contains(&p.site_id), "lastSeen": p.last_seen, "addr": p.addr, "port": p.port, "mediaPolicy": p.media_policy,
@@ -216,7 +193,7 @@ impl SyncCtx {
             "fingerprint": self.service.fingerprint(),
             "siteId": store.site_id(),
             "port": self.service.port(),
-            "status": *lock(&self.status),
+            "status": { "state": state, "message": trouble.map(|p| &p.message), "lastSyncedAt": *lock(&self.last_synced) },
             "assets": *lock(&self.assets),
             "pairing": self.service.pairing_active(),
             "peers": peers_json,
@@ -329,6 +306,7 @@ pub fn start(app: &AppHandle) {
         let Ok(store) = state.store() else { return };
         (store.site_id().to_string(), peers::device_name(&store), store.schema_version())
     };
+    let own_site = site_id.clone();
     let found_ctx: Arc<std::sync::OnceLock<std::sync::Weak<SyncCtx>>> = Arc::default();
     let on_found = {
         let found_ctx = found_ctx.clone();
@@ -356,9 +334,9 @@ pub fn start(app: &AppHandle) {
         app: app.clone(),
         service,
         discovery,
-        status: Mutex::new(Status { state: "idle", ..Default::default() }),
+        last_synced: Mutex::default(),
         syncing: Mutex::default(),
-        manual: Mutex::default(),
+        tracker: Mutex::new(Tracker::new(own_site)),
         last_attempt: Mutex::default(),
         assets: Mutex::default(),
     });
@@ -377,6 +355,12 @@ fn triggers(ctx: Arc<SyncCtx>) {
     let mut last_periodic = Instant::now();
     loop {
         std::thread::sleep(Duration::from_secs(5));
+        // At most three more tries after a failure that may pass by itself.
+        let again = lock(&ctx.tracker).due(Instant::now());
+        for site in again {
+            let ctx = ctx.clone();
+            std::thread::spawn(move || ctx.sync(&site, false));
+        }
         let now = own_clock(&ctx);
         if now != own {
             own = now;
@@ -486,7 +470,18 @@ pub async fn pair_by_code(state: State<'_, AppState>, site_id: Option<String>, a
     if addrs.is_empty() {
         return Err("That device's address is not known yet. Make sure it is in pairing mode on the same Wi-Fi.".into());
     }
-    tauri::async_runtime::spawn_blocking(move || c.service.pair_by_code(&addrs).map_err(|e| e.to_string())).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || first_sync(&c, c.service.pair_by_code(&addrs))).await.map_err(err)?
+}
+
+/// The device that called for the pairing also starts the first sync, once the other one has surely stored it.
+fn first_sync(c: &Arc<SyncCtx>, paired: alst_sync::Result<PairedDevice>) -> Res<PairedDevice> {
+    let p = paired.map_err(|e| e.to_string())?;
+    let (c, site) = (c.clone(), p.site_id.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        c.sync(&site, true)
+    });
+    Ok(p)
 }
 
 /// Pair with the device whose QR code was scanned (`text` is the QR content).
@@ -494,7 +489,7 @@ pub async fn pair_by_code(state: State<'_, AppState>, site_id: Option<String>, a
 pub async fn pair_by_qr(state: State<'_, AppState>, text: String) -> Res<PairedDevice> {
     let c = ctx(&state)?;
     let qr = QrPayload::parse(&text).map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || c.service.pair_by_qr(&qr).map_err(|e| e.to_string())).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || first_sync(&c, c.service.pair_by_qr(&qr))).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -503,25 +498,40 @@ pub fn pair_answer(state: State<AppState>, accept: bool) -> Res<()> {
     Ok(())
 }
 
-/// "Sync now": one device, or all paired devices.
+/// How a sync the user asked for went.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncAnswer {
+    name: String,
+    /// What went wrong and what to do; none if it worked.
+    message: Option<String>,
+}
+
+/// "Sync now": one device, or all paired devices, at once. Answers when all are done.
 #[tauri::command]
-pub fn sync_now(state: State<AppState>, site_id: Option<String>) -> Res<()> {
+pub async fn sync_now(state: State<'_, AppState>, site_id: Option<String>) -> Res<Vec<SyncAnswer>> {
     let c = ctx(&state)?;
-    let sites = match site_id {
-        Some(s) => vec![s],
-        None => c.paired_sites(),
-    };
-    for site in sites {
-        let c = c.clone();
-        std::thread::spawn(move || c.sync(&site, true));
+    let mut devices: Vec<(String, String)> = peers::list_peers(&*state.store()?).map_err(err)?.into_iter().map(|p| (p.site_id, p.name)).collect();
+    if let Some(only) = site_id {
+        devices.retain(|(site, _)| *site == only);
     }
-    Ok(())
+    let answer = move || {
+        std::thread::scope(|sc| {
+            let c = &c;
+            let runs: Vec<_> = devices.iter().map(|(site, name)| (name, sc.spawn(move || c.sync(site, true)))).collect();
+            runs.into_iter()
+                .map(|(name, run)| SyncAnswer { name: name.clone(), message: run.join().unwrap_or(Err(Failure::Storage)).err().map(|f| f.message(name)) })
+                .collect()
+        })
+    };
+    tauri::async_runtime::spawn_blocking(answer).await.map_err(err)
 }
 
 #[tauri::command]
 pub fn unpair(state: State<AppState>, site_id: String) -> Res<()> {
     peers::remove_peer(&*state.store()?, &site_id).map_err(err)?;
     let c = ctx(&state)?;
+    lock(&c.tracker).forget(&site_id);
     let _ = c.app.emit("sync://state", c.overview_json());
     Ok(())
 }

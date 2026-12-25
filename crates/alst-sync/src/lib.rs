@@ -3,12 +3,14 @@
 
 pub mod assets;
 pub mod discovery;
+pub mod failure;
 pub mod noise;
 pub mod peers;
 pub mod proto;
 pub mod service;
 pub mod session;
 
+pub use failure::{Failure, Refusal};
 pub use proto::{Msg, Transport};
 pub use session::{Outcome, PeerInfo, Role, SessionConfig, run};
 
@@ -20,11 +22,14 @@ pub enum Error {
     Io(std::io::Error),
     #[error("protocol: {0}")]
     Protocol(String),
-    /// The other side (or we) refused the session; the text is meant for the user.
+    /// Pairing did not go through; the text is meant for the user.
     #[error("{0}")]
     Refused(String),
-    #[error("connection closed")]
+    #[error("The other device closed the connection.")]
     Closed,
+    /// The reason is known. Shown without the device's name; `Failure::message` puts it in.
+    #[error("{}", .0.message(""))]
+    Failed(Failure),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

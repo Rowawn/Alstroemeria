@@ -15,6 +15,8 @@ pub use store::{DictionaryRow, EventRow, ExtPackageRow, ExtStateRow, LibraryPart
 pub enum Error {
     #[error("database: {0}")]
     Db(#[from] rusqlite::Error),
+    #[error("file: {0}")]
+    Io(std::io::Error),
     #[error("{0}")]
     Invalid(String),
 }

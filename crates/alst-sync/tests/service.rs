@@ -1,7 +1,7 @@
 //! Loopback tests for transport and pairing (SPEC §9.3): two services in one process over real TCP.
 
 use alst_core::{Store, TermPatch};
-use alst_sync::peers;
+use alst_sync::{Failure, Outcome, Role, peers};
 use alst_sync::service::{Observer, QrPayload, Service};
 use std::net::SocketAddr;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -10,9 +10,14 @@ use std::time::Duration;
 
 struct Obs {
     codes: Mutex<Sender<String>>,
+    /// Failed sessions, started by either side.
+    ended: Arc<Mutex<Vec<Failure>>>,
 }
 
 impl Observer for Obs {
+    fn sync_finished(&self, _site: &str, _role: Role, result: &Result<Outcome, Failure>) {
+        self.ended.lock().unwrap().extend(result.as_ref().err());
+    }
     fn pair_code(&self, _peer: &str, code: &str) {
         self.codes.lock().unwrap().send(code.to_string()).unwrap();
     }
@@ -22,6 +27,7 @@ struct Dev {
     store: Arc<Mutex<Store>>,
     svc: Service,
     codes: Receiver<String>,
+    ended: Arc<Mutex<Vec<Failure>>>,
 }
 
 impl Dev {
@@ -29,8 +35,9 @@ impl Dev {
         let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
         peers::set_device_name(&store.lock().unwrap(), name).unwrap();
         let (tx, codes) = channel();
-        let svc = Service::start(store.clone(), None, Arc::new(Obs { codes: Mutex::new(tx) })).unwrap();
-        Dev { store, svc, codes }
+        let ended: Arc<Mutex<Vec<Failure>>> = Arc::default();
+        let svc = Service::start(store.clone(), None, Arc::new(Obs { codes: Mutex::new(tx), ended: ended.clone() })).unwrap();
+        Dev { store, svc, codes, ended }
     }
 
     fn addr(&self) -> SocketAddr {
@@ -147,10 +154,10 @@ fn a_pinned_peer_syncs_both_ways_and_an_unknown_key_is_refused() {
     };
     let err = c.svc.sync_with(&stranger_peer, &[a.addr()]).unwrap_err();
     assert!(!a.has_term("secreto"), "{err}");
-    assert!(err.to_string().contains("closed"), "{err}");
-    // Unpairing on one side stops syncing from that side's peer.
+    assert_eq!(Failure::from(&err), Failure::NotPaired);
+    // Unpairing on one side stops syncing from that side's peer, which learns why.
     peers::remove_peer(&a.store.lock().unwrap(), &b.site()).unwrap();
-    assert!(b.svc.sync_with(&a.site(), &[a.addr()]).is_err());
+    assert_eq!(failure(&b, &a), Failure::NotPaired);
 }
 
 #[test]
@@ -186,4 +193,38 @@ fn mdns_advertises_and_finds_a_device_and_its_pairing_flag() {
     assert!(b.list().iter().any(|x| x.site_id == id_a));
     a.stop();
     b.stop();
+}
+
+/// Why `from` can't sync with `to`.
+fn failure(from: &Dev, to: &Dev) -> Failure {
+    Failure::from(&from.svc.sync_with(&to.site(), &[to.addr()]).unwrap_err())
+}
+
+fn schema(d: &Dev, change: i64) {
+    let s = d.store.lock().unwrap();
+    let v = s.schema_version() + change;
+    s.local_conn().pragma_update(None, "user_version", v).unwrap();
+}
+
+#[test]
+fn both_devices_name_the_one_to_update() {
+    let (a, b) = (Dev::new("Mac"), Dev::new("Phone"));
+    pair_by_code(&a, &b, true, true).0.unwrap();
+    schema(&b, 1);
+    assert_eq!((failure(&a, &b), failure(&b, &a)), (Failure::UpdateThis, Failure::UpdateOther));
+    assert_eq!(*b.ended.lock().unwrap(), [Failure::UpdateOther, Failure::UpdateOther], "as the one called, and as the caller");
+    assert_eq!(*a.ended.lock().unwrap(), [Failure::UpdateThis, Failure::UpdateThis]);
+}
+
+#[test]
+fn a_closed_app_and_a_stranger_at_the_address_are_told_apart() {
+    let (a, b, c) = (Dev::new("Mac"), Dev::new("Phone"), Dev::new("Tablet"));
+    pair_by_code(&a, &b, true, true).0.unwrap();
+    let other = b.svc.sync_with(&a.site(), &[c.addr()]).unwrap_err();
+    assert_eq!(Failure::from(&other), Failure::WrongDevice);
+    // A port nobody listens on; the remembered address is the same.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    peers::set_peer_addr(&b.store.lock().unwrap(), &a.site(), "127.0.0.1", port.port()).unwrap();
+    let gone = b.svc.sync_with(&a.site(), &[port]).unwrap_err();
+    assert_eq!(Failure::from(&gone), Failure::Unreachable);
 }

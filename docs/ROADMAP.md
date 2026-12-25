@@ -406,7 +406,7 @@ Known gaps:
   the audio track of the MP4 (check its codec, profile and channel layout with `ffprobe`); the file's mono or 5.1 AAC or an unusual profile is the first suspect.
   The 0.1.1 message with the error code made this visible. Next: test a file with stereo AAC-LC, and consider a server-side or import-time remux note.
 - Sync: a large Android to Windows sync failed once, then succeeded on an immediate retry; the first sync across different Wi-Fi networks gave a network error
-  until both devices were on the same network and both apps were restarted (the error text does not say so).
+  until both devices were on the same network and both apps were restarted (the error text does not say so). M12: it retries, then says what to do (SPEC §9.8).
 - Linux is built by CI only, not run. Windows and macOS builds are unsigned (macOS first run needs right-click Open; Windows shows "unknown publisher"). The
   Windows and Linux updaters were not run.
 - No UI to delete a work or change its language (a wrong-language work was removed with a one-off store call; its orphan media file remains), nor to delete a term.

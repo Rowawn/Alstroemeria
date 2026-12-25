@@ -1,5 +1,6 @@
 //! Messages and the `Transport` they travel over (SPEC §9.3, §9.4).
 
+use crate::failure::{Failure, Refusal};
 use crate::{Error, Result};
 use alst_core::sync::{Batch, Vector};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,12 @@ pub enum Msg {
     Ack,
     /// The sender has nothing more in this direction.
     Done,
-    Refuse { reason: String },
+    /// `reason` is for versions up to 0.2.0, which show it as it is.
+    Refuse {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<Refusal>,
+    },
     /// Media hashes this side has on disk (§9.6).
     Have { hashes: Vec<String> },
     /// Hashes the sender wants from the other side.
@@ -47,10 +53,15 @@ impl<T: Transport + ?Sized> Transport for &mut T {
     }
 }
 
+/// Tell the other side why there is no session. `me` is this device's name.
+pub(crate) fn refuse(t: &mut dyn Transport, code: Refusal, me: &str) {
+    let _ = t.send(&Msg::Refuse { reason: Failure::from(code).message(me), code: Some(code) });
+}
+
 pub(crate) fn unexpected<T>(got: &Msg, wanted: &str) -> Result<T> {
     match got {
-        Msg::Refuse { reason } => Err(Error::Refused(reason.clone())),
-        other => Err(Error::Protocol(format!("expected {wanted}, got {other:?}").chars().take(200).collect())),
+        Msg::Refuse { reason, code } => Err(Error::Failed(code.unwrap_or_else(|| Refusal::from_text(reason)).into())),
+        _ => Err(Error::Protocol(format!("expected {wanted}"))),
     }
 }
 

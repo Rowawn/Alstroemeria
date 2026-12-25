@@ -30,6 +30,9 @@ their own versions.
 - Extensions: `alst.storage.local`, a key/value store that stays on the device.
 
 ### Changed
+- When a sync breaks off, the app tries again by itself, up to three times. If that doesn't work, or can't, Devices says in one sentence what
+  happened and what to do, for example which of the two devices needs an update. A device that is just asleep or away is no longer shown as an
+  error, and "Sync now" always gives an answer.
 - Dictionary results list each meaning on its own line with its own ＋; several are joined with "; ". Grammar, etymology,
   examples and synonyms are collapsed. Dictionaries whose file the app has kept are converted by themselves after the
   update; for older ones it asks once to import the file again, which now replaces the old copy.
@@ -38,6 +41,7 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- When two devices had different versions of the app, one of them named the wrong device to update.
 - Setting a word's status no longer wipes a translation or parent that a new review card or another device filled in while the word was open. The
   open word now shows such changes by itself, without touching what you are typing.
 - When a word was put in review on one device while another saved its parent, its card stayed behind with its history, and was never shown. It now

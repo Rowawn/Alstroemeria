@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import LocalNetworkNotice from "./LocalNetworkNotice.svelte";
-  import { sync, syncApi, type MediaPolicy, type SyncPeer } from "./sync.svelte";
+  import { sync, syncApi, type MediaPolicy, type SyncAnswer, type SyncPeer } from "./sync.svelte";
 
   let nameDraft = $state("");
   let qr = $state<{ svg: string; text: string; expiresAt: number } | null>(null);
@@ -85,14 +85,31 @@
     });
   }
 
+  /** How the syncs the user asked for went. A problem with a device is shown there, so only the rest is said here. */
+  let answers = $state<SyncAnswer[]>([]);
+  const answer = $derived.by(() => {
+    const done = answers.filter((a) => !a.message).map((a) => a.name);
+    const rest = answers.filter((a) => a.message && !o?.peers.some((p) => p.name === a.name && p.problem)).map((a) => a.message);
+    return [done.length ? `Synced with ${done.join(", ")}.` : "", ...rest].filter(Boolean).join(" ");
+  });
+  async function syncNow(siteId?: string) {
+    answers = [];
+    error = "";
+    try {
+      answers = await syncApi.syncNow(siteId);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
   async function setPolicy(p: SyncPeer, patch: Partial<MediaPolicy>) {
     await run("policy", () => syncApi.setMediaPolicy(p.siteId, { ...p.mediaPolicy, ...patch }));
   }
 
   const ago = (ms: number | null) => {
-    if (!ms) return "never synced";
+    if (!ms) return "Never synced";
     const s = Math.max(0, Math.round((now - ms) / 1000));
-    return s < 60 ? "synced just now" : s < 3600 ? `synced ${Math.round(s / 60)} min ago` : `synced ${new Date(ms).toLocaleString()}`;
+    return s < 60 ? "Last synced just now" : s < 3600 ? `Last synced ${Math.round(s / 60)} min ago` : `Last synced ${new Date(ms).toLocaleString()}`;
   };
   const secondsLeft = $derived(qr ? Math.max(0, Math.round((qr.expiresAt - now) / 1000)) : 0);
 </script>
@@ -135,8 +152,8 @@
       <div class="peer">
         <div class="row">
           <strong>{p.name}</strong>
-          <span class="muted">{p.syncing ? "syncing…" : p.online ? "online" : "not seen"} · {ago(p.lastSeen)}</span>
-          <button onclick={() => syncApi.syncNow(p.siteId)} disabled={p.syncing}>Sync now</button>
+          <span class="muted">{p.syncing ? "Syncing…" : p.online || now - (p.lastSeen ?? 0) < 60_000 ? "Online" : "Away"} · {ago(p.lastSeen)}</span>
+          <button onclick={() => syncNow(p.siteId)} disabled={p.syncing}>Sync now</button>
           {#if removing === p.siteId}
             <span class="muted">Stop syncing with {p.name}?</span>
             <button
@@ -150,6 +167,9 @@
             <button onclick={() => (removing = p.siteId)}>Remove</button>
           {/if}
         </div>
+        {#if p.problem && !p.syncing}
+          <p class={p.problem.quiet || p.problem.retrying ? "muted" : "error"} role="status">{p.problem.message}</p>
+        {/if}
         <details>
           <summary>Media and address</summary>
           <p class="muted">Files this device downloads from {p.name} automatically:</p>
@@ -179,8 +199,9 @@
       </div>
     {/each}
     {#if o.peers.length > 1}
-      <button onclick={() => syncApi.syncNow()}>Sync all</button>
+      <button onclick={() => syncNow()}>Sync all</button>
     {/if}
+    {#if answer}<p class="ok" role="status">{answer}</p>{/if}
   </section>
 
   <section>
@@ -226,7 +247,6 @@
   {#if o.assets}
     <p class="muted">Downloading files: {o.assets[0]} of {o.assets[1]}</p>
   {/if}
-  {#if o.status.state === "error" && o.status.message}<p class="error">{o.status.message}</p>{/if}
 {/if}
 {#if error}<p class="error">{error}</p>{/if}
 {#if notice}<p class="ok">{notice}</p>{/if}

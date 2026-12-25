@@ -136,7 +136,7 @@
         {#if sync.available && sync.overview && sync.overview.peers.length > 0}
           <button
             class="sync {sync.overview.status.state}"
-            title={sync.overview.status.message ?? (sync.overview.status.state === "syncing" ? "Syncing…" : "Sync is up to date")}
+            title={sync.overview.status.message ?? (sync.overview.status.state === "syncing" ? "Syncing…" : "Devices and sync")}
             onclick={() => (tab = "devices")}
             aria-label="Sync status: {sync.overview.status.state}"
           >

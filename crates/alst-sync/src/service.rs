@@ -1,16 +1,17 @@
 //! The sync service: a TCP listener, outgoing sessions, and both kinds of pairing (SPEC §9.3, §9.4).
 
+use crate::failure::{Failure, Refusal};
 use crate::noise::{self, KeyPair, NoiseTransport, Pattern, fingerprint, hex, unhex};
 use crate::peers::{self, Peer};
-use crate::proto::{Msg, Transport, unexpected};
+use crate::proto::{Msg, Transport, refuse, unexpected};
 use crate::session::{self, Outcome, Role, SessionConfig};
 use crate::{Error, Result};
 use alst_core::Store;
 use alst_core::media::MediaDir;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -73,9 +74,9 @@ pub struct PairingInfo {
 
 /// What the app wants to hear about. All methods have empty defaults.
 pub trait Observer: Send + Sync {
-    /// A session with this device began / ended (`Err` carries a message for the user).
+    /// A session with this device began / ended. As `Responder`, the other device started it.
     fn sync_started(&self, _site_id: &str) {}
-    fn sync_finished(&self, _site_id: &str, _result: &std::result::Result<Outcome, String>) {}
+    fn sync_finished(&self, _site_id: &str, _role: Role, _result: &std::result::Result<Outcome, Failure>) {}
     /// Tables changed by an applied batch: refresh what shows them.
     fn applied(&self, _tables: &BTreeSet<String>) {}
     /// Pairing by code reached the comparison step; call `Service::answer_pairing` when the user decides.
@@ -111,11 +112,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn msg_of(e: &Error) -> String {
+/// The reason of a failed session. Details go to the log, but no names or addresses.
+fn reason(e: &Error) -> Failure {
     match e {
-        Error::Closed => "The other device closed the connection (is it paired with this device?).".into(),
-        other => other.to_string(),
+        Error::Store(e) => eprintln!("sync: storage: {e}"),
+        Error::Protocol(e) => eprintln!("sync: protocol: {e}"),
+        _ => {}
     }
+    e.into()
 }
 
 impl Service {
@@ -219,7 +223,7 @@ impl Service {
     }
 
     fn finish_pairing(&self, r: Result<PairedDevice>) -> Result<PairedDevice> {
-        self.inner.observer.paired(&r.as_ref().map(Clone::clone).map_err(msg_of));
+        self.inner.observer.paired(&r.as_ref().map(Clone::clone).map_err(ToString::to_string));
         r
     }
 
@@ -253,15 +257,15 @@ impl Service {
     /// Sync with a paired device now. `hints` are addresses from discovery; the last known address is tried too.
     /// Blocks until the session (and asset transfer) ends.
     pub fn sync_with(&self, site_id: &str, hints: &[SocketAddr]) -> Result<Outcome> {
-        let peer = peers::peer_by_site(&lock(&self.inner.store), site_id)?.ok_or_else(|| Error::Refused("That device is not paired.".into()))?;
+        let peer = peers::peer_by_site(&lock(&self.inner.store), site_id)?.ok_or(Error::Failed(Failure::NotPaired))?;
         let key = peer.public_key.clone();
         if !lock(&self.inner.busy).insert(key.clone()) {
-            return Err(Error::Refused("Already syncing with that device.".into()));
+            return Err(Error::Failed(Failure::Busy));
         }
         self.inner.observer.sync_started(&peer.site_id);
         let result = outgoing_session(&self.inner, &peer, hints);
         lock(&self.inner.busy).remove(&key);
-        self.inner.observer.sync_finished(&peer.site_id, &result.as_ref().map(Clone::clone).map_err(msg_of));
+        self.inner.observer.sync_finished(&peer.site_id, Role::Initiator, &result.as_ref().map(Clone::clone).map_err(reason));
         result
     }
 
@@ -353,7 +357,7 @@ fn conclude(
 }
 
 fn connect_any(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
-    let mut last = Error::Refused("No address to connect to.".into());
+    let mut why = Failure::Unreachable;
     for a in addrs {
         match TcpStream::connect_timeout(a, CONNECT_TIMEOUT) {
             Ok(s) => {
@@ -362,13 +366,31 @@ fn connect_any(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
                 s.set_nodelay(true).ok();
                 return Ok((s, *a));
             }
-            Err(e) => last = Error::Io(e),
+            Err(e) => why = unreachable(&e, local_network_blocked).unwrap_or(why),
         }
     }
-    Err(match last {
-        Error::Io(e) => Error::Refused(format!("Could not reach the other device ({e}).")),
-        other => other,
-    })
+    if local_addrs().is_empty() && !addrs.iter().any(|a| a.ip().is_loopback()) {
+        why = Failure::NoNetwork;
+    }
+    Err(Error::Failed(why))
+}
+
+/// Why nobody could be reached, if the error says more than that nobody answered.
+fn unreachable(e: &std::io::Error, blocked: fn() -> bool) -> Option<Failure> {
+    match e.kind() {
+        ErrorKind::PermissionDenied => Some(Failure::Blocked),
+        // macOS says "no route to host" when the user refused access to the local network, but also for a device that sleeps.
+        ErrorKind::HostUnreachable if blocked() => Some(Failure::Blocked),
+        _ => None,
+    }
+}
+
+/// Whether macOS keeps the app off the local network. Then even a packet to everyone, which needs nobody to be there, fails.
+fn local_network_blocked() -> bool {
+    cfg!(target_os = "macos")
+        && UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .and_then(|s| s.send_to(&[], (Ipv4Addr::new(224, 0, 0, 251), 5353)))
+            .is_err_and(|e| matches!(e.kind(), ErrorKind::HostUnreachable | ErrorKind::PermissionDenied))
 }
 
 fn candidates(peer: &Peer, hints: &[SocketAddr]) -> Vec<SocketAddr> {
@@ -389,7 +411,7 @@ fn outgoing_session(inner: &Inner, peer: &Peer, hints: &[SocketAddr]) -> Result<
     stream.write_all(&[MODE_SYNC])?;
     let hs = noise::handshake_initiator(stream, &inner.keys, Pattern::Xx, None)?;
     if hex(&hs.remote_static) != peer.public_key {
-        return Err(Error::Refused(format!("The device at that address is not {}.", peer.name)));
+        return Err(Error::Failed(Failure::WrongDevice));
     }
     let mut t = hs.transport;
     run_session(inner, &mut t, Role::Initiator, Some(addr))
@@ -424,17 +446,22 @@ fn handle_incoming(inner: &Arc<Inner>, mut stream: TcpStream) -> Result<()> {
     match mode[0] {
         MODE_SYNC => {
             let hs = noise::handshake_responder(stream, &inner.keys, Pattern::Xx, None)?;
-            let Some(peer) = peers::peer_by_key(&lock(&inner.store), &hs.remote_static)? else {
-                return Ok(()); // an unknown key: drop the connection
-            };
-            if !lock(&inner.busy).insert(peer.public_key.clone()) {
-                return Ok(());
-            }
-            inner.observer.sync_started(&peer.site_id);
             let mut t = hs.transport;
+            let peer = peers::peer_by_key(&lock(&inner.store), &hs.remote_static)?;
+            let refusal = match &peer {
+                None => Some(Refusal::NotPaired),
+                Some(p) => (!lock(&inner.busy).insert(p.public_key.clone())).then_some(Refusal::Busy),
+            };
+            let (Some(peer), None) = (peer, refusal) else {
+                // Read its greeting first: closing with unread data could discard the answer. A stranger learns no name.
+                t.recv()?;
+                refuse(&mut t, refusal.unwrap_or(Refusal::Failed), "");
+                return Ok(());
+            };
+            inner.observer.sync_started(&peer.site_id);
             let result = run_session(inner, &mut t, Role::Responder, None);
             lock(&inner.busy).remove(&peer.public_key);
-            inner.observer.sync_finished(&peer.site_id, &result.map_err(|e| msg_of(&e)));
+            inner.observer.sync_finished(&peer.site_id, Role::Responder, &result.map_err(|e| reason(&e)));
             Ok(())
         }
         MODE_CODE | MODE_QR => {
@@ -500,4 +527,19 @@ pub fn local_addrs() -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_permission_is_told_from_a_sleeping_device() {
+        let why = |k: ErrorKind, blocked: fn() -> bool| unreachable(&k.into(), blocked);
+        assert_eq!(why(ErrorKind::PermissionDenied, || false), Some(Failure::Blocked));
+        assert_eq!(why(ErrorKind::HostUnreachable, || true), Some(Failure::Blocked));
+        assert_eq!(why(ErrorKind::HostUnreachable, || false), None);
+        assert_eq!(why(ErrorKind::TimedOut, || true), None);
+        assert_eq!(why(ErrorKind::ConnectionRefused, || true), None);
+    }
 }

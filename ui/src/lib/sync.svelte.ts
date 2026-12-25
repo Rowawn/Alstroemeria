@@ -13,7 +13,10 @@ export type SyncPeer = {
   addr: string | null;
   port: number | null;
   mediaPolicy: MediaPolicy;
+  /** Why the last sync failed, in a sentence (SPEC §9.8). `quiet`: not an error, the device is just away. */
+  problem: { message: string; retrying: boolean; quiet: boolean } | null;
 };
+export type SyncAnswer = { name: string; message: string | null };
 export type Nearby = { siteId: string; name: string; fp: string; addrs: string[]; port: number; pairing: boolean };
 export type SyncStatus = { state: "idle" | "syncing" | "error"; message: string | null; lastSyncedAt: number | null };
 export type Overview = {
@@ -38,7 +41,8 @@ export const syncApi = {
   pairByCode: (siteId: string | null, address: string | null) => invoke<Paired>("pair_by_code", { siteId, address }),
   pairByQr: (text: string) => invoke<Paired>("pair_by_qr", { text }),
   pairAnswer: (accept: boolean) => invoke<void>("pair_answer", { accept }),
-  syncNow: (siteId?: string) => invoke<void>("sync_now", { siteId: siteId ?? null }),
+  /** Resolves when the sync is over. */
+  syncNow: (siteId?: string) => invoke<SyncAnswer[]>("sync_now", { siteId: siteId ?? null }),
   unpair: (siteId: string) => invoke<void>("unpair", { siteId }),
   setMediaPolicy: (siteId: string, policy: MediaPolicy) => invoke<void>("set_media_policy", { siteId, policy }),
   setPeerAddr: (siteId: string, address: string) => invoke<void>("set_peer_addr", { siteId, address }),

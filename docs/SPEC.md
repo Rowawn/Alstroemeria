@@ -841,8 +841,8 @@ References converge by the end of a session. Unknown tables or columns are an er
   Application messages are JSON for control and raw bytes for media chunks, each with a type byte and a
   u32 length, split across frames as needed. Blocking `std::net` with a thread per connection; no async
   runtime.
-- **Normal connections:** XX handshake; drop the connection unless the remote static key is in
-  `local_peers`.
+- **Normal connections:** XX handshake; no session unless the remote static key is in `local_peers`. A device that isn't gets the
+  refusal `not_paired` and no name (§9.8).
 - **Discovery:** mDNS (`mdns-sd`), service `_alstroemeria._tcp`, TXT `site`, `name`, `fp` (first 8 bytes
   of the public key, hex), `schema`, `pair=1` while in pairing mode. Each device listens on a random port
   and also remembers the last address of each peer, so a sync can try the remembered address when mDNS
@@ -866,8 +866,8 @@ One direction at a time (the initiator sends first, then the responder; each bat
 side can block on a full pipe. `hlc_now` is the later of the device's HLC and its wall clock.
 
 1. Both send `hello {protocol: 1, site_id, name, schema_version, hlc_now, vector}`.
-   Refuse (and tell the user which device to update) if `schema_version` differs. Refuse if
-   `|hlc_now − own clock|` is over one hour ("the clock on <device> is off").
+   Refuse (and tell the user which device to update) if `protocol` or `schema_version` differs. Refuse if
+   `|hlc_now − own clock|` is over one hour. Refusals and other failures: §9.8.
 2. Each side streams `next_batch` batches (changes and events together, ≈ 500 rows each);
    the receiver `apply`s each batch and acks it. An interrupted session loses at most the unacked batch;
    the next session resumes from the vector.
@@ -911,13 +911,33 @@ storing (§8.1).
 ### 9.7 UI
 
 - **Settings → Devices:** this device's name (editable, stored in `local_settings`) and fingerprint;
-  "Pair new device"; the paired list with status (online / last synced), "Sync now", media policy and
+  "Pair new device"; the paired list with status (online or away, last synced, and what is wrong if anything), "Sync now", media policy and
   "Remove".
-- A small sync indicator in the top bar: idle, syncing, error (tap for the message).
+- A small sync indicator in the top bar: idle, syncing, error (tap for Devices, where the message is). There are no pop-ups about syncing.
 - Pairing screens as in §9.3.
 
 Out of scope for M6: sync over the internet or relays, end-to-end encrypted backups, syncing between
 different users, per-table sync choices, background sync on Android, iOS (M10).
+
+### 9.8 When a sync fails (M12, `alst_sync::failure`)
+
+`Failure` lists the reasons a session can fail, seen from this device. `Failure::message` holds all wording: one sentence with what
+happened and what to do. Logs get `Failure::code`, never device names or addresses.
+
+- **Refusals:** the side that refuses sends `refuse {reason, code}`; `code` (`Refusal`) speaks of the sender as "I" and the receiver as "you", so
+  each side names the right device to update. `reason` is a sentence for versions up to 0.2.0, which send only that; theirs are recognised by
+  their text. An unknown code counts as `failed`. A device that can't store what it receives also says so (`disk_full`, `failed`).
+- **Retries:** a failure that may pass (connection broken, both called at once, unclear answer) is tried again after 5, 20 and 60 s by the
+  trigger loop, only by the device that called. Then it is shown. After that the usual occasions (§9.4) go on without extra tries until a
+  sync works, the device was away in between, or the user presses "Sync now". `Tracker` decides this, given the time; it starts nothing itself.
+- **At once:** what trying again can't help: versions, clocks, pairing removed there, full disk, local network not allowed.
+- **Quiet:** a device that is away (asleep, other network, app closed) is no error. Devices shows "Away" and "Last synced …". Only after "Sync
+  now" does it say what to check, until the next automatic attempt.
+- **Clearing:** a sync that works, started by either side, clears the message; so does removing the device.
+- **Local network permission:** "permission denied" from the system counts as blocked. macOS answers "no route to host", as it does for a
+  sleeping device; then an empty packet to the mDNS group, which needs nobody to be there, tells the two apart. Android's state also shows as
+  a notice in Devices.
+- "Sync now" (`sync_now`) returns when the sync is over, with one answer per device.
 
 ## 10. Content packs (`.alpack`, M8)
 

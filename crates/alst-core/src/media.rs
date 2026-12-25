@@ -16,7 +16,7 @@ pub struct MediaDir {
 }
 
 fn io(e: std::io::Error) -> Error {
-    Error::Invalid(format!("media: {e}"))
+    Error::Io(e)
 }
 
 fn hex(bytes: &[u8]) -> String {
