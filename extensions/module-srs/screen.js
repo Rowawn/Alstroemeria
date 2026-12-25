@@ -1,6 +1,7 @@
 // The SPA behind the module's "Review" tab (SPEC §11.9): decks and review, browse, stats, files, settings, and the
 // sentence-mining dialog. It talks to the host only through `alst.srs.*` (panel.js).
 import { alst } from "./panel.js";
+import { createReviewAudio } from "./audio.js";
 
 const app = document.getElementById("app");
 const tz = -new Date().getTimezoneOffset();
@@ -28,14 +29,17 @@ function fmtIn(ms) {
 
 function nav() {
   const tabs = [["decks", "Decks"], ["browse", "Browse"], ["stats", "Stats"], ["files", "Import / export"], ["settings", "Settings"]];
-  return $("nav", {}, ...tabs.map(([id, title]) => $("button", { className: state.view === id || (id === "decks" && state.view === "review") ? "on" : "", on: { click: () => go(id) } }, title)));
+  return $("nav", {}, ...tabs.map(([id, title]) => $("button", { className: state.view === id || (id === "decks" && state.view === "review") ? "on" : "", on: { click: () => go(id) } }, title)), $("span", { className: "speaker-slot" }, speaker));
 }
 
 function go(view) {
   state.view = view;
   state.error = "";
   state.notice = "";
-  if (view !== "review") state.session = null;
+  if (view !== "review") {
+    state.session = null;
+    audio.stop();
+  }
   render();
 }
 
@@ -72,11 +76,15 @@ async function viewDecks() {
 async function startReview(deck) {
   state.session = { deck, card: null, shown: false, last: null, shownAt: 0, done: false };
   state.view = "review";
+  audio.newSession();
+  await mutedLoaded; // never play before knowing whether this device is muted
   await nextCard();
 }
 
 async function nextCard() {
   const s = state.session;
+  if (!s) return;
+  audio.stop();
   const q = await call(srs.queue({ deckId: s.deck.id, limit: 1, tz }));
   if (!q.length) {
     s.card = null;
@@ -87,10 +95,10 @@ async function nextCard() {
   }
   s.shown = false;
   s.shownAt = Date.now();
+  if (state.session !== s) return; // left Review while the card was loading
   render();
   // Anki's autoplay: the question's sound plays when the card appears.
-  const m = s.card?.rendered.front.match(/data-sound="([^"]+)"/);
-  if (m) playSound(m[1].replace(/&amp;/g, "&"));
+  audio.autoplay(firstSound(s.card, "front"));
 }
 
 function cardDoc(card, side) {
@@ -119,23 +127,65 @@ let cardFrame = null;
 window.addEventListener("message", (e) => {
   const m = e.data;
   if (!cardFrame || e.source !== cardFrame.contentWindow || !m || m.type !== "alst-card") return;
-  if (m.action === "sound") playSound(String(m.name));
+  if (m.action === "sound") playPressed(soundUrl(state.session?.card, String(m.name)));
   else if (m.action === "key") handleKey(String(m.key));
   else if (m.action === "open") alst.ui.openPart(String(m.part), Number(m.start) || 0);
 });
 
-let audio = null;
-function playSound(name) {
-  const card = state.session?.card;
-  if (!card) return;
-  let url;
+// ---- sound -------------------------------------------------------------------------------------
+
+const MUTED_KEY = "audio.muted"; // `storage.local`: each device has its own
+
+function soundUrl(card, name) {
   const clip = name.match(/^alstclip:([0-9a-f]{64}):(\d+):(\d+)$/);
-  if (clip) url = `${alst.mediaUrl(clip[1])}#t=${clip[2] / 1000},${clip[3] / 1000}`;
-  else if (card.media[name]) url = alst.mediaUrl(card.media[name]);
-  if (!url) return;
-  audio?.pause();
-  audio = new Audio(url);
-  audio.play().catch(() => {});
+  if (clip) return `${alst.mediaUrl(clip[1])}#t=${clip[2] / 1000},${clip[3] / 1000}`;
+  return card?.media[name] ? alst.mediaUrl(card.media[name]) : null;
+}
+
+/** URL of the sound that plays by itself when `side` of the card comes up, if it has one. */
+function firstSound(card, side) {
+  const m = card?.rendered[side].match(/data-sound="([^"]+)"/);
+  return m ? soundUrl(card, m[1].replace(/&amp;/g, "&")) : null;
+}
+
+const speakerText = $("span");
+const speaker = $("button", { className: "speaker", on: { click: () => {
+  audio.setMuted(!audio.muted);
+  alst.storage.local.set(MUTED_KEY, audio.muted).catch((e) => { state.error = e.message; render(); });
+} } });
+speaker.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path class="waves" d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/><path class="cross" d="m17 9 5 6m0-6-5 6"/></svg>`;
+speaker.append(speakerText);
+
+let mutedNote = 0; // timer of "Muted", see `playPressed`
+function showSpeaker({ muted, countdown }) {
+  clearTimeout(mutedNote);
+  speaker.classList.toggle("muted-audio", muted);
+  speaker.classList.toggle("pulse", countdown > 0);
+  speakerText.textContent = countdown > 0 ? `Audio in ${countdown}…` : "";
+  speaker.title = muted ? "Audio is muted on this device. Click to unmute." : "Audio is on. Click to mute.";
+  speaker.setAttribute("aria-label", countdown > 0 ? "Audio is about to play. Mute" : muted ? "Unmute audio" : "Mute audio");
+}
+
+const audio = createReviewAudio({
+  start(url) {
+    const player = new Audio(url);
+    player.play().catch(() => {});
+    return () => player.pause();
+  },
+  onChange: showSpeaker,
+});
+showSpeaker({ muted: false, countdown: 0 });
+const mutedLoaded = alst.storage.local.get(MUTED_KEY).then((m) => audio.setMuted(m === true), () => {});
+window.addEventListener("pagehide", () => audio.stop());
+
+/** The card's own play button: muted means silent, so say why nothing is heard. */
+function playPressed(url) {
+  if (!url || audio.play(url)) return;
+  speakerText.textContent = "Muted";
+  speaker.classList.add("pulse");
+  clearTimeout(mutedNote);
+  mutedNote = setTimeout(() => showSpeaker({ muted: audio.muted, countdown: 0 }), 1500);
 }
 
 function viewReview() {
@@ -167,12 +217,11 @@ function viewReview() {
 
 function showAnswer() {
   const s = state.session;
-  if (!s || s.shown) return;
+  if (!s?.card || s.shown) return;
   s.shown = true;
   render();
   // The sentence's audio plays with the answer.
-  const m = s.card.rendered.back.match(/data-sound="([^"]+)"/);
-  if (m) playSound(m[1].replace(/&amp;/g, "&"));
+  audio.autoplay(firstSound(s.card, "back"));
 }
 
 async function answer(rating) {
@@ -188,6 +237,7 @@ async function undo() {
   const s = state.session;
   if (!s?.last) return;
   const id = s.last;
+  audio.stop();
   const r = await call(srs.undo({ cardId: id }));
   s.last = null;
   if (!r.undone) return nextCard();
@@ -371,7 +421,7 @@ function handleKey(key) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || state.view !== "review") return;
+  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || speaker.contains(e.target) || state.view !== "review") return;
   if (e.key === " " || e.key === "Enter") e.preventDefault();
   handleKey(e.key);
 });

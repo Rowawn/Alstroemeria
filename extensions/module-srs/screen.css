@@ -4,6 +4,16 @@ body { font: 15px system-ui, sans-serif; margin: 0; padding: 8px; background: va
 .muted { color: var(--muted, #777); }
 .error { color: var(--role-warn, #b00020); }
 nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+/* The button grows to the left over the tabs while it says something, so the card below never moves. */
+.speaker-slot { position: relative; margin-left: auto; width: 52px; height: 40px; }
+.speaker { position: absolute; top: 0; right: 0; z-index: 1; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.speaker .cross, .speaker.muted-audio .waves { display: none; }
+.speaker.muted-audio .cross { display: inline; }
+.speaker.muted-audio { color: var(--muted, #777); }
+.speaker.pulse { border-color: var(--role-warn, #b00020); color: var(--role-warn, #b00020); }
+.speaker.pulse > * { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .speaker.pulse > * { animation: none; } }
 button, select, input, textarea { font: inherit; color: inherit; background: var(--bg, #fafafa); border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 8px 12px; min-height: 40px; }
 button { cursor: pointer; }
 button.primary, button.on { background: var(--accent, #3b6fd4); color: #fff; border-color: transparent; }

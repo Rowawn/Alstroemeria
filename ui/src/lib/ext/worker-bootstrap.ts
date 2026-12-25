@@ -49,6 +49,12 @@ const alst = {
     set: (key: string, value: unknown) => call("storage.set", { key, value }),
     delete: (key: string) => call("storage.delete", { key }),
     keys: () => call("storage.keys"),
+    local: {
+      get: (key: string) => call("storage.local.get", { key }),
+      set: (key: string, value: unknown) => call("storage.local.set", { key, value }),
+      delete: (key: string) => call("storage.local.delete", { key }),
+      keys: () => call("storage.local.keys"),
+    },
   },
   terms: {
     get: (q: unknown) => call("terms.get", q),

@@ -356,26 +356,29 @@ pub fn call(ctx: &mut HostCtx, ext_id: &str, method: &str, p: &Value) -> Result<
             let stored = states.get(ext_id).map(|s| s.settings.clone()).unwrap_or_else(|| json!({}));
             Ok(settings_with_defaults(&m, &stored))
         }
+        "storage.local.get" => {
+            let k: KeyParam = params(p)?;
+            Ok(ctx.store.ext_local_get(ext_id, &k.key).map_err(core_err)?.unwrap_or(Value::Null))
+        }
+        "storage.local.keys" => Ok(json!(ctx.store.ext_local_keys(ext_id).map_err(core_err)?)),
+        "storage.local.set" => {
+            let KeyValueParam { key, value } = params(p)?;
+            check_storage(&key, &value, ctx.store.ext_local_keys(ext_id).map_err(core_err)?)?;
+            ctx.store.ext_local_set(ext_id, &key, &value).map_err(core_err)?;
+            Ok(Value::Null)
+        }
+        "storage.local.delete" => {
+            let k: KeyParam = params(p)?;
+            Ok(json!(ctx.store.ext_local_delete(ext_id, &k.key).map_err(core_err)?))
+        }
         "storage.get" => {
             let k: KeyParam = params(p)?;
             Ok(ctx.store.ext_data_get(ext_id, &k.key).map_err(core_err)?.unwrap_or(Value::Null))
         }
         "storage.keys" => Ok(json!(ctx.store.ext_data_keys(ext_id).map_err(core_err)?)),
         "storage.set" => {
-            #[derive(Deserialize)]
-            struct P {
-                key: String,
-                value: Value,
-            }
-            let P { key, value } = params(p)?;
-            check_key(&key)?;
-            if value.to_string().len() > STORAGE_MAX_VALUE_BYTES {
-                return Err(Error::Invalid(format!("storage value for '{key}' exceeds {} KB", STORAGE_MAX_VALUE_BYTES / 1024)));
-            }
-            let keys = ctx.store.ext_data_keys(ext_id).map_err(core_err)?;
-            if keys.len() >= STORAGE_MAX_KEYS && !keys.contains(&key) {
-                return Err(Error::Invalid(format!("storage is limited to {STORAGE_MAX_KEYS} keys")));
-            }
+            let KeyValueParam { key, value } = params(p)?;
+            check_storage(&key, &value, ctx.store.ext_data_keys(ext_id).map_err(core_err)?)?;
             ctx.store.ext_data_set(ext_id, &key, &value).map_err(core_err)?;
             Ok(Value::Null)
         }
@@ -584,12 +587,24 @@ struct KeyParam {
     key: String,
 }
 
-fn check_key(key: &str) -> Result<()> {
+#[derive(Deserialize)]
+struct KeyValueParam {
+    key: String,
+    value: Value,
+}
+
+/// Limits of `alst.storage` and `alst.storage.local` (SPEC §6.9.4), each counted on its own.
+fn check_storage(key: &str, value: &Value, keys: Vec<String>) -> Result<()> {
     if key.is_empty() || key.len() > 256 {
-        Err(Error::Invalid("storage keys are 1-256 characters".into()))
-    } else {
-        Ok(())
+        return Err(Error::Invalid("storage keys are 1-256 characters".into()));
     }
+    if value.to_string().len() > STORAGE_MAX_VALUE_BYTES {
+        return Err(Error::Invalid(format!("storage value for '{key}' exceeds {} KB", STORAGE_MAX_VALUE_BYTES / 1024)));
+    }
+    if keys.len() >= STORAGE_MAX_KEYS && !keys.iter().any(|k| k == key) {
+        return Err(Error::Invalid(format!("storage is limited to {STORAGE_MAX_KEYS} keys")));
+    }
+    Ok(())
 }
 
 fn lang_of<'a>(languages: &'a [LanguageDef], id: &str) -> Result<&'a LanguageDef> {
@@ -682,6 +697,23 @@ mod tests {
         assert!(f.call("a.write", "terms.update", json!({ "id": id, "patch": { "lemma": "x" } })).is_err(), "unknown patch fields rejected");
         assert!(f.call("a.write", "terms.update", json!({ "id": id, "patch": { "status": 7 } })).is_err());
         assert!(f.call("a.write", "terms.get", json!({ "language": "es", "ids": [id] })).is_ok(), "write implies read");
+    }
+
+    #[test]
+    fn local_storage_is_namespaced_and_never_synced() {
+        let mut f = Fixture::new("storage-local", &[("a.one", json!({})), ("a.two", json!({}))]);
+        f.call("a.one", "storage.set", json!({ "key": "k", "value": "synced" })).unwrap();
+        let before = f.store.vector().unwrap();
+        f.call("a.one", "storage.local.set", json!({ "key": "k", "value": true })).unwrap();
+        assert_eq!(f.call("a.one", "storage.local.get", json!({ "key": "k" })).unwrap(), json!(true));
+        assert_eq!(f.call("a.one", "storage.get", json!({ "key": "k" })).unwrap(), json!("synced"), "two separate stores");
+        assert_eq!(f.call("a.two", "storage.local.get", json!({ "key": "k" })).unwrap(), Value::Null);
+        assert_eq!(f.call("a.two", "storage.local.keys", json!({})).unwrap(), json!([]));
+        assert_eq!(f.call("a.one", "storage.local.keys", json!({})).unwrap(), json!(["k"]));
+        assert_eq!(f.call("a.one", "storage.local.delete", json!({ "key": "k" })).unwrap(), json!(true));
+        assert_eq!(f.call("a.one", "storage.local.get", json!({ "key": "k" })).unwrap(), Value::Null);
+        assert!(f.call("a.one", "storage.local.set", json!({ "key": "", "value": 1 })).is_err());
+        assert_eq!(f.store.vector().unwrap(), before, "nothing for sync to send");
     }
 
     #[test]

@@ -163,6 +163,13 @@ export interface Alst {
     set(key: string, value: unknown): Promise<void>;
     delete(key: string): Promise<boolean>;
     keys(): Promise<string[]>;
+    /** The same, but kept on this device and never synced: for options such as "muted here". Same limits, counted separately. */
+    local: {
+      get(key: string): Promise<unknown>;
+      set(key: string, value: unknown): Promise<void>;
+      delete(key: string): Promise<boolean>;
+      keys(): Promise<string[]>;
+    };
   };
   terms: {
     /** Needs `terms:read`. */

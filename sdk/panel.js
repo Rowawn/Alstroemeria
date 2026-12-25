@@ -53,6 +53,19 @@ export const alst = {
     listeners.get(name).add(cb);
     if (name === "open" && lastOpen !== undefined) cb(lastOpen);
   },
+  /** The extension's own key/value store, synced; `.local` stays on this device. */
+  storage: {
+    get: (key) => request("storage.get", { key }),
+    set: (key, value) => request("storage.set", { key, value }),
+    delete: (key) => request("storage.delete", { key }),
+    keys: () => request("storage.keys", {}),
+    local: {
+      get: (key) => request("storage.local.get", { key }),
+      set: (key, value) => request("storage.local.set", { key, value }),
+      delete: (key) => request("storage.local.delete", { key }),
+      keys: () => request("storage.local.keys", {}),
+    },
+  },
   /** `alst.srs.<method>(params)` → host `srs.<method>` (needs srs:read / srs:write). */
   srs: new Proxy({}, { get: (_t, name) => (params) => request(`srs.${String(name)}`, params ?? {}) }),
   /** Pitch contours, comparison, recordings (SPEC §18.5): `alst.audio.contour(source)`, `.compare({native, user})`, `.recordings.list()`. */

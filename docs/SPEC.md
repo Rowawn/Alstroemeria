@@ -409,7 +409,8 @@ Declared in the manifest; shown at install/enable; enforced in Rust on every hos
 | `microphone` | `alst.ui.record` and the extension's recordings — shown as a warning (M11, §18.4) |
 | `net:<host>` | `alst.net.fetch` to that host; `net:*.example.org` covers subdomains; HTTPS only |
 
-Limits: `storage` value ≤ 64 KB, ≤ 1,000 keys per extension; `net.fetch` ≤ 10 MB response,
+Limits: `storage` value ≤ 64 KB, ≤ 1,000 keys per extension (`storage.local` the same, counted separately; it lives in
+`local_settings` under `ext:<id>:<key>`); `net.fetch` ≤ 10 MB response,
 20 s timeout, no cookies, no redirects to non-permitted hosts.
 
 #### 6.9.5 Runtime: workers and the RPC protocol
@@ -484,7 +485,8 @@ Defined once as TypeScript in `sdk/alstroemeria.d.ts` (MIT); this list is a summ
 ```
 alst.extension            { id, version, language }          // language of the current activation
 alst.settings.get(): Promise<object>
-alst.storage.get(key) / .set(key, value) / .delete(key) / .keys()
+alst.storage.get(key) / .set(key, value) / .delete(key) / .keys()                     // synced
+alst.storage.local.get(key) / .set(key, value) / .delete(key) / .keys()               // this device only (M12)
 alst.terms.get({ ids? , texts?, language }) / .search({ language, query, status? })   // terms:read
 alst.terms.update(id, { status?, translation?, notes?, reading? })                    // terms:write
 alst.events.emit(type, payload)                       // type is prefixed with the extension id
@@ -1111,6 +1113,10 @@ Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
 
 - **Review:** deck list with due counts → review (show answer, 1–4 or Space, undo, edit note, suspend,
   "Open in reader"), keyboard and touch friendly.
+- **Sound (M12):** a card's sound plays by itself when a side comes up. A speaker button is always in the screen's top bar and
+  mutes everything; the choice is per device (`alst.storage.local`, key `audio.muted`). Before the first sound of a session
+  (each time a deck is opened) the button pulses with "Audio in 3…"; muting, leaving or moving to another side cancels it,
+  and another side starts its own countdown. Pressing a card's own play button needs no countdown. The rules are in `audio.js`.
 - **Browse:** search notes and cards by text, deck, tag, state; edit fields; suspend, delete, move.
 - **Stats:** due forecast (30 days), reviews per day, true retention, cards by state.
 - **Import / export** of `.apkg`.

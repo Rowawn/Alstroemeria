@@ -969,6 +969,34 @@ impl Store {
         Ok(id.is_some())
     }
 
+    /// Per-extension key/value pairs that stay on this device (`local_settings`, never synced).
+    pub fn ext_local_get(&self, ext: &str, key: &str) -> Result<Option<serde_json::Value>> {
+        let v: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM local_settings WHERE key = ?1", [ext_local_key(ext, key)], |r| r.get(0))
+            .optional()?;
+        Ok(v.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn ext_local_keys(&self, ext: &str) -> Result<Vec<String>> {
+        let prefix = ext_local_key(ext, "");
+        let mut stmt = self.conn.prepare("SELECT substr(key, length(?1) + 1) FROM local_settings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
+        Ok(stmt.query_map([prefix], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn ext_local_set(&self, ext: &str, key: &str, value: &serde_json::Value) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO local_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![ext_local_key(ext, key), value.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Returns whether the key existed.
+    pub fn ext_local_delete(&self, ext: &str, key: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM local_settings WHERE key = ?1", [ext_local_key(ext, key)])? > 0)
+    }
+
     /// One term by id, with parents.
     pub fn get_term(&self, id: &str) -> Result<Term> {
         self.term_by_id(id)
@@ -1423,6 +1451,11 @@ fn seed_fills(conn: &Connection, id: &str, it: &SeedTerm) -> Result<Vec<(&'stati
         }
     }
     Ok(out)
+}
+
+/// Extension ids have no `:`, so extensions can't reach each other's keys or the app's own.
+fn ext_local_key(ext: &str, key: &str) -> String {
+    format!("ext:{ext}:{key}")
 }
 
 fn validate_patch(p: &TermPatch) -> Result<()> {
