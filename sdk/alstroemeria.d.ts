@@ -147,6 +147,9 @@ export interface TermActionArgs {
 
 // ---- the `alst` object ---------------------------------------------------------------------------------
 
+/** A media range in ms (at most 2 minutes), or one of your own recordings. */
+export type AudioSource = { media: string; from: number; to: number } | { recording: string };
+
 export interface Alst {
   /** `language` is the language of the most recent hook call. */
   extension: { id: string; version: string; language: string };
@@ -201,6 +204,65 @@ export interface Alst {
     pickFile(accept?: string): Promise<{ uploadId: string; name: string } | null>;
     /** Open a part in the reader. */
     openPart(partId: string, start?: number): Promise<void>;
+    /**
+     * Record from the microphone for at most `maxMs` (up to 60 s) or until the user presses Stop (SPEC §18.4). Needs the
+     * `microphone` permission. The host shows its own red bar, so nothing records unseen. `source` is kept with the recording.
+     */
+    record(opts?: { maxMs?: number; source?: unknown }): Promise<{ recordingId: string; durationMs: number }>;
+  };
+  core: {
+    /** The language's own tokenizer on `text` (no permission needed). `reading` is hiragana for Japanese words. */
+    tokenize(language: string, text: string): Promise<{ text: string; norm: string; isWord: boolean; start: number; end: number; reading: string | null }[]>;
+  };
+  /** Read-only access to works and parts (SPEC §18.2). Needs `library:read`. */
+  library: {
+    works(q?: { language?: string; timed?: boolean }): Promise<
+      { id: string; language: string; title: string; kind: string; createdAt: number; partCount: number; timedParts: number; firstPartId: string | null }[]
+    >;
+    parts(workId: string): Promise<{ id: string; idx: number; title: string | null; wordCount: number; timed: boolean }[]>;
+    part(id: string): Promise<{
+      id: string; workId: string; idx: number; partTitle: string | null; text: string; mediaHash: string | null;
+      timing: { v: number; cues: { start: number; end: number; a: number; b: number }[] } | null; language: string; title: string;
+    }>;
+  };
+  /** Text to speech with the device's voices (SPEC §18.7). `speak` resolves when the speech has ended. */
+  tts: {
+    voices(language: string): Promise<{ name: string; language: string; local: boolean }[]>;
+    speak(text: string, opts?: { language?: string; rate?: number }): Promise<void>;
+    stop(): Promise<void>;
+  };
+  /** Data other extensions declare, e.g. `minimalPairs` (SPEC §18.2). `baseUrl` is where their files are served from. */
+  extensions: {
+    contributions(point: "minimalPairs" | "cueActions" | "transcribers", opts?: { language?: string }): Promise<{ extensionId: string; item: Record<string, unknown>; baseUrl: string }[]>;
+  };
+  /** Progress of a host-started job: the `job` a `transcribe` call received. */
+  progress(job: number, fraction: number, message?: string): Promise<void>;
+  /** Pitch contours and their comparison (SPEC §18.5). Media sources need `media:read`. */
+  audio: {
+    contour(source: AudioSource): Promise<{ hopMs: number; f0: number[]; db: number[] }>;
+    /** `null` when either side has no usable speech. Scores are 0-100 and a practice guide, not a pronunciation grade. */
+    compare(p: { native: AudioSource; user: AudioSource }): Promise<{
+      hopMs: number; native: (number | null)[]; user: (number | null)[]; nativeDb: number[]; userDb: number[];
+      intonation: number; rhythm: number; overall: number;
+    } | null>;
+  };
+  /** Native extensions only (`runtime.type: "native"`, SPEC §18.1). */
+  native: {
+    /** Run a method of your library. No timeout. The returned promise has a `job` you can pass to `cancel`. */
+    call(method: string, input?: unknown, opts?: { onProgress?: (fraction: number, message: string) => void }): Promise<unknown> & { job: number };
+    cancel(job: number): Promise<void>;
+  };
+  /** Your private, unsynced data folder (native extensions only, SPEC §18.2). */
+  files: {
+    /** Needs `net:<host>` for the URL. Redirects to other HTTPS hosts are followed only when `sha256` is given. Resumes; refuses a mismatch. */
+    download(
+      url: string,
+      name: string,
+      opts?: { sha256?: string; size?: number; onProgress?: (fraction: number, message: string) => void },
+    ): Promise<{ name: string; bytes: number }> & { job: number };
+    list(): Promise<{ name: string; bytes: number }[]>;
+    delete(name: string): Promise<boolean>;
+    usage(): Promise<{ bytes: number }>;
   };
   /** Spaced repetition (SPEC §11). Reads need `srs:read`; changes need `srs:write` (which includes reading). */
   srs: {
@@ -283,4 +345,8 @@ export interface ExtensionModule {
   onSettingsChanged?(settings: Record<string, unknown>): void | Promise<void>;
   /** Messages from your panels (`alst.send(msg)` in `panel.js`); the return value is the reply. */
   onPanelMessage?(panelId: string, msg: unknown): unknown;
+  /** `contributes.transcribers` (SPEC §18.3). No timeout. Report progress with `alst.progress(job, fraction, message)`. */
+  transcribe?(input: { job: number; mediaHash: string; language: string; from?: number; to?: number }): Promise<{ cues: { start: number; end: number; text: string }[]; engine?: string }> | { cues: { start: number; end: number; text: string }[]; engine?: string };
+  /** The user pressed Cancel on a transcription: stop it; the pending `transcribe` should then reject. */
+  cancelTranscribe?(input: { job: number }): unknown;
 }

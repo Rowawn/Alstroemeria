@@ -13,6 +13,8 @@ type Hooks = {
   onEvent?: (event: unknown) => unknown;
   onSettingsChanged?: (settings: unknown) => unknown;
   onPanelMessage?: (panelId: string, msg: unknown) => unknown;
+  transcribe?: (input: unknown) => unknown;
+  cancelTranscribe?: (input: unknown) => unknown;
 };
 
 const scope = self as unknown as {
@@ -22,6 +24,17 @@ const scope = self as unknown as {
 };
 
 let hooks: Hooks = {};
+// Progress callbacks of native calls and downloads in flight, by the worker's own job number (SPEC §18.1).
+let nextJob = 1;
+const progressHandlers = new Map<number, (fraction: number, message: string) => void>();
+
+/** Run a host call that reports progress and can be cancelled: `job` ties the call to `ext:progress` events and `native.cancel`. */
+function withJob(method: string, params: Record<string, unknown>, opts?: { onProgress?: (fraction: number, message: string) => void }) {
+  const job = nextJob++;
+  if (opts?.onProgress) progressHandlers.set(job, opts.onProgress);
+  const promise = rpc.call(`alst.${method}`, { ...params, job }).finally(() => progressHandlers.delete(job));
+  return Object.assign(promise, { job });
+}
 const extension = { id: "", version: "", language: "" };
 
 // Extensions call the host through this channel; the host tags every call with this worker's extension id.
@@ -58,10 +71,52 @@ const alst = {
     copyText: (text: string) => call("ui.copyText", { text }),
     openScreen: (screenId: string, payload?: unknown) => call("ui.openScreen", { screenId, payload }),
     pickFile: (accept?: string) => call("ui.pickFile", { accept }),
+    /** Record from the microphone (the host shows a red bar); needs the `microphone` permission. */
+    record: (opts?: { maxMs?: number; source?: unknown }) => call("ui.record", opts ?? {}),
     openPart: (partId: string, start?: number) => call("ui.openPart", { partId, start }),
   },
   // `alst.srs.<method>(params)` calls the host's `srs.<method>` (SPEC §11.1); the host checks srs:read / srs:write.
   srs: new Proxy({}, { get: (_t, name) => (params?: unknown) => call(`srs.${String(name)}`, params ?? {}) }),
+  audio: {
+    contour: (source: unknown) => call("audio.contour", { source }),
+    compare: (p: unknown) => call("audio.compare", p),
+    duration: (media: string) => call("audio.duration", { media }),
+    recordings: {
+      list: () => call("audio.recordings.list"),
+      delete: (id: string) => call("audio.recordings.delete", { id }),
+      deleteAll: () => call("audio.recordings.deleteAll"),
+      usage: () => call("audio.recordings.usage"),
+    },
+  },
+  core: { tokenize: (language: string, text: string) => call("core.tokenize", { language, text }) },
+  library: {
+    works: (q?: { language?: string; timed?: boolean }) => call("library.works", q ?? {}),
+    parts: (workId: string) => call("library.parts", { workId }),
+    part: (id: string) => call("library.part", { id }),
+  },
+  tts: {
+    voices: (language: string) => call("tts.voices", { language }),
+    speak: (text: string, opts?: { language?: string; rate?: number }) => call("tts.speak", { text, ...opts }),
+    stop: () => call("tts.stop"),
+  },
+  extensions: {
+    contributions: (point: string, opts?: { language?: string }) => call("extensions.contributions", { point, ...opts }),
+  },
+  // Native extensions only (SPEC §18.1, §18.2). `call` has no timeout; `cancel(job)` asks the library to stop.
+  native: {
+    call: (method: string, input?: unknown, opts?: { onProgress?: (fraction: number, message: string) => void }) =>
+      withJob("native.call", { method, input: input ?? null }, opts),
+    cancel: (job: number) => call("native.cancel", { job }),
+  },
+  files: {
+    download: (url: string, name: string, opts?: { sha256?: string; size?: number; onProgress?: (fraction: number, message: string) => void }) =>
+      withJob("files.download", { url, name, sha256: opts?.sha256, size: opts?.size }, opts),
+    list: () => call("files.list"),
+    delete: (name: string) => call("files.delete", { name }),
+    usage: () => call("files.usage"),
+  },
+  /** Report progress of a host-started job (a `transcribe` call's `job`) to its progress row (SPEC §18.3). */
+  progress: (job: number, fraction: number, message?: string) => call("progress", { job, fraction, message: message ?? "" }),
   reader: { current: () => call("reader.current") },
 };
 scope.alst = alst;
@@ -99,6 +154,13 @@ async function dispatch(method: string, params: unknown): Promise<unknown> {
     case "event":
       await hooks.onEvent?.(p.event);
       return null;
+    case "progress":
+      progressHandlers.get(p.job as number)?.(Number(p.fraction), String(p.message ?? ""));
+      return null;
+    case "transcribe":
+      return await hooks.transcribe?.(p);
+    case "cancelTranscribe":
+      return (await hooks.cancelTranscribe?.(p)) ?? null;
     case "settingsChanged":
       await hooks.onSettingsChanged?.(p.settings);
       return null;

@@ -1,0 +1,68 @@
+# Builds native extensions (SPEC §18.6) for the four targets, assembles one .alext and uploads it to a draft release
+# `ext-native-whisper-<version>`. Manual: run it from the Actions tab, then review and publish the draft.
+name: native-extensions
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Whisper extension version (must match extensions/native-whisper/package/extension.json)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  lib:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-14, args: "lib" }
+          - { name: windows, os: windows-2022, args: "lib" }
+          - { name: linux, os: ubuntu-22.04, args: "lib" }
+          - { name: android, os: ubuntu-22.04, args: "lib --target aarch64-linux-android" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.name == 'android' && 'aarch64-linux-android' || '' }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Android NDK
+        if: matrix.name == 'android'
+        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - run: node scripts/build-native-whisper.mjs ${{ matrix.args }} --out libs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.name }}
+          path: libs/lib
+
+  assemble:
+    needs: lib
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lib-*
+          path: libs/lib
+          merge-multiple: true
+      - name: Check the version
+        run: |
+          v=$(node -p "require('./extensions/native-whisper/package/extension.json').version")
+          test "$v" = "${{ inputs.version }}" || { echo "extension.json says $v"; exit 1; }
+      - run: node scripts/build-native-whisper.mjs assemble --libs libs --out dist
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ext-native-whisper-${{ inputs.version }}"
+          gh release create "$tag" --draft --title "Whisper extension ${{ inputs.version }}" \
+            --notes "Native extension package. Put the printed sha256 and size into crates/alst-ext/native-pins.json." \
+            dist/native.whisper-${{ inputs.version }}.alext
+          sha256sum dist/native.whisper-${{ inputs.version }}.alext
+          stat -c %s dist/native.whisper-${{ inputs.version }}.alext

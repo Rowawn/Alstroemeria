@@ -8,6 +8,7 @@
   "apiVersion": "^1.0",
   "runtime": { "type": "declarative" },
   "provides": ["ja.tokenize", "ja.lemma", "ja.reading", "ja.pos", "ja.morphemes"],
+  "contributes": { "minimalPairs": [{ "id": "ja-pairs", "title": "Japanese minimal pairs", "file": "minimal-pairs.json" }] },
   "declarative": {
     "tokenizer": { "engine": "lindera-ipadic" },
     "termKey": "lemma",

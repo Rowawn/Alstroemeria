@@ -45,6 +45,16 @@ export type UiBridge = {
   openPart(partId: string, start: number): void;
   /** Ask the user for a file and upload it to the staging area; resolves with the upload id (null if cancelled). */
   pickFile(extId: string, accept: string): Promise<{ uploadId: string; name: string } | null>;
+  /** Progress of a host-started job such as a transcription (`alst.progress`, SPEC §18.3). */
+  progress?(extId: string, job: number, fraction: number, message: string): void;
+  /** Record from the microphone with the host's overlay (`alst.ui.record`, SPEC §18.4). */
+  record?(extId: string, extName: string, maxMs: number, source: unknown): Promise<{ recordingId: string; durationMs: number }>;
+  /** Text to speech (`alst.tts.*`, SPEC §18.7): the webview's `speechSynthesis`, or Android's `TextToSpeech`. */
+  tts?: {
+    voices(language: string): Promise<{ name: string; language: string; local: boolean }[]>;
+    speak(text: string, language: string, rate: number): Promise<void>;
+    stop(): void;
+  };
 };
 
 type Running = { info: ExtInfo; worker: Port & { terminate(): void }; rpc: RpcChannel; ready: Promise<void> };
@@ -221,10 +231,15 @@ export class ExtensionHost {
     }
   }
 
+  /** Forward a native call's or download's progress to the worker that started it (`ext:progress`). */
+  deliverProgress(extId: string, job: number, fraction: number, message: string) {
+    this.running.get(extId)?.rpc.call("progress", { job, fraction, message }, TIMEOUTS.event).catch(() => {});
+  }
+
   /** Make sure workers for these extensions are running (used when a reader opens, so listeners exist early). */
   async warm(language: string, resolved: ResolvedView) {
     await Promise.all(
-      resolved.active.filter((e) => e.runtime === "js" || e.runtime === "wasm").map((e) => this.ensure(e, language)),
+      resolved.active.filter((e) => e.runtime === "js" || e.runtime === "wasm" || e.runtime === "native").map((e) => this.ensure(e, language)),
     );
   }
 
@@ -238,6 +253,27 @@ export class ExtensionHost {
     const action = info.contributes.termActions?.find((a) => a.id === actionId);
     if (!action) throw new RpcFailure("no_such_action", `no term action '${actionId}'`);
     return this.runCommand(info, language, action.command, args);
+  }
+
+  /**
+   * Run an extension's `transcribe` hook (SPEC §18.3). No timeout: it can take as long as the audio. Unlike other hooks, a failure
+   * (including the user's cancel) rejects to the caller and does not mark the extension errored.
+   */
+  async transcribe(info: ExtInfo, language: string, args: { job: number; mediaHash: string; language: string; from?: number; to?: number }): Promise<{ cues: { start: number; end: number; text: string }[]; engine?: string }> {
+    const r = await this.ensure(info, language);
+    if (!r) throw new RpcFailure("unavailable", `${info.name} is not running`);
+    const out = (await r.rpc.call("transcribe", args)) as { cues?: unknown; engine?: string } | null;
+    if (!out || !Array.isArray(out.cues)) throw new RpcFailure("bad_result", `${info.name} returned no cues`);
+    const cues = out.cues
+      .map((c) => c as { start?: unknown; end?: unknown; text?: unknown })
+      .filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && typeof c.text === "string")
+      .map((c) => ({ start: Math.round(Number(c.start)), end: Math.round(Number(c.end)), text: String(c.text) }));
+    return { cues, engine: typeof out.engine === "string" ? out.engine : undefined };
+  }
+
+  /** Ask the extension to stop a running transcription (its `cancelTranscribe` hook; the call then rejects). */
+  cancelTranscribe(extId: string, job: number) {
+    this.running.get(extId)?.rpc.call("cancelTranscribe", { job }, TIMEOUTS.event).catch(() => {});
   }
 
   async panelMessage(info: ExtInfo, language: string, panelId: string, msg: unknown): Promise<unknown> {
@@ -284,6 +320,40 @@ export class ExtensionHost {
         return null;
       case "ui.copyText":
         return Promise.resolve(ui.copyText(String(p.text ?? ""))).then(() => null);
+      case "ui.record": {
+        if (!info.permissions.some((x) => x.id === "microphone")) throw new RpcFailure("permission_denied", `permission denied: '${info.id}' needs the microphone permission`);
+        if (!ui.record) throw new RpcFailure("unsupported", "recording is not available here");
+        const max = Math.min(60_000, Math.max(500, Number(p.maxMs) || 60_000));
+        return ui.record(info.id, info.name, max, p.source ?? {}).catch((e) => {
+          throw new RpcFailure("error", e instanceof Error ? e.message : String(e));
+        });
+      }
+      case "tts.voices":
+        return ui.tts ? ui.tts.voices(String(p.language ?? "")) : [];
+      case "tts.speak": {
+        if (!ui.tts) throw new RpcFailure("unsupported", "text to speech is not available here");
+        const text = String(p.text ?? "").slice(0, 1000);
+        return ui.tts.speak(text, String(p.language ?? ""), Number(p.rate ?? 1)).then(
+          () => null,
+          (e) => {
+            throw new RpcFailure("no_voice", e instanceof Error ? e.message : String(e));
+          },
+        );
+      }
+      case "tts.stop":
+        ui.tts?.stop();
+        return null;
+      case "extensions.contributions":
+        // The core lists the declarations; the URL they are served from is only known here (it differs by platform).
+        return this.deps.extCall(info.id, name, params ?? {}).then(
+          (items) => (items as { extensionId: string }[]).map((i) => ({ ...i, baseUrl: this.deps.entryUrl(i.extensionId, "") })),
+          (e) => {
+            throw new RpcFailure(codeOf(String(e)), String(e));
+          },
+        );
+      case "progress":
+        ui.progress?.(info.id, Number(p.job), Math.min(1, Math.max(0, Number(p.fraction) || 0)), String(p.message ?? "").slice(0, 200));
+        return null;
       case "reader.current":
         return ui.readerCurrent();
       default:

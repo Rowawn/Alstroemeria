@@ -4,6 +4,9 @@ import { api } from "../api";
 import { toast } from "../notify.svelte";
 import { openPart, openScreen, pickFile } from "./screens.svelte";
 import { ExtensionHost, type UiBridge } from "./host";
+import { onProgress } from "./transcribe.svelte";
+import { record } from "./record.svelte";
+import * as tts from "./tts";
 // Inlined and started from a blob: URL on purpose. A worker started from a same-origin script URL takes its CSP from
 // that script's HTTP response (which has none for app assets), so it could reach the network. A blob worker inherits
 // the page's CSP, whose connect-src allows only IPC and alstext:// (SPEC §6.9.5).
@@ -51,6 +54,9 @@ const ui: UiBridge = {
   openScreen,
   openPart,
   pickFile,
+  progress: onProgress,
+  record,
+  tts,
 };
 
 export const extHost = new ExtensionHost({

@@ -1,11 +1,16 @@
 //! Extension system core (SPEC §6, §6.9): manifests, registry, capability resolution, install,
 //! permissions. Pure Rust: no Tauri, no database.
 
+pub mod audio_api;
+pub mod files;
 pub mod host;
 pub mod install;
 pub mod manifest;
+pub mod native;
 pub mod net;
 pub mod perm;
+pub mod pins;
+pub mod recordings;
 pub mod registry;
 pub mod resolve;
 pub mod srs_api;

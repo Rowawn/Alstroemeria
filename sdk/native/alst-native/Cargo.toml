@@ -1,0 +1,9 @@
+[package]
+name = "alst-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Helpers for writing Alstroemeria native extensions (C ABI v1, SPEC §18.1)"
+
+[dependencies]
+serde_json = "1"

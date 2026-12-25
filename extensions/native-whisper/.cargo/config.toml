@@ -1,0 +1,3 @@
+# Keep build output out of the extensions folder, which the app embeds (include_dir).
+[build]
+target-dir = "../../target/native-whisper"

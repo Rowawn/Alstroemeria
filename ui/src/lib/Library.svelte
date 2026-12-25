@@ -11,6 +11,7 @@
   import PackReview from "./PackReview.svelte";
   import Podcast from "./Podcast.svelte";
   import YouTube from "./YouTube.svelte";
+  import { jobs as transcribing } from "./ext/transcribe.svelte";
 
   let { languages, onOpen }: { languages: Language[]; onOpen: (partId: string) => void } = $props();
 
@@ -199,7 +200,7 @@
         <button class="work" onclick={() => open(w)}>
           <strong>{w.title}</strong>
           <span class="muted">
-            {w.language} · {w.kind}{w.author ? ` · ${w.author}` : ""}{w.partCount > 1 ? ` · ${w.partCount} parts` : ""}
+            {w.language} · {w.kind}{w.author ? ` · ${w.author}` : ""}{w.partCount > 1 ? ` · ${w.partCount} parts` : ""}{#if Object.values(transcribing).some((j) => j.workId === w.id)}<span class="tag"> · transcribing…</span>{/if}
           </span>
         </button>
         {#if expanded === w.id}

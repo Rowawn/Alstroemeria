@@ -16,4 +16,7 @@ alst-core = { path = "../alst-core" }
 alst-dict = { path = "../alst-dict" }
 alst-text = { path = "../alst-text", default-features = false }
 alst-srs = { path = "../alst-srs" }
+alst-audio = { path = "../alst-audio" }
 rusqlite = { version = "0.37" }
+libloading = "0.8"
+sha2 = "0.10"

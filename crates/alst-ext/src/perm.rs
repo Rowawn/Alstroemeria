@@ -11,6 +11,9 @@ pub enum Permission {
     DictRead,
     SrsRead,
     SrsWrite,
+    MediaRead,
+    LibraryRead,
+    Microphone,
     /// Exact host (`example.org`) or subdomain wildcard (`*.example.org`).
     Net(String),
 }
@@ -24,6 +27,9 @@ pub enum Need<'a> {
     DictRead,
     SrsRead,
     SrsWrite,
+    MediaRead,
+    LibraryRead,
+    Microphone,
     Net(&'a str),
 }
 
@@ -36,6 +42,9 @@ impl Permission {
             "dict:read" => Ok(Self::DictRead),
             "srs:read" => Ok(Self::SrsRead),
             "srs:write" => Ok(Self::SrsWrite),
+            "media:read" => Ok(Self::MediaRead),
+            "library:read" => Ok(Self::LibraryRead),
+            "microphone" => Ok(Self::Microphone),
             _ => match s.strip_prefix("net:") {
                 Some(host) if valid_pattern(host) => Ok(Self::Net(host.to_ascii_lowercase())),
                 Some(host) => Err(Error::Manifest(format!("invalid net permission host '{host}'"))),
@@ -53,6 +62,9 @@ impl Permission {
             "dict:read" => "Look words up in your dictionaries".into(),
             "srs:read" => "Read your review cards, decks and review history".into(),
             "srs:write" => "Change your review cards, decks and history (answer, add, edit, import, export)".into(),
+            "library:read" => "Read your library: works and their text, timing and audio references".into(),
+            "microphone" => "Record from the microphone (Alstroemeria shows a red bar while it records)".into(),
+            "media:read" => "Read your audio and video files to analyse them (speech to text, pitch)".into(),
             _ => match s.strip_prefix("net:") {
                 Some(h) if h.starts_with("*.") => format!("Connect to any subdomain of {} over the internet", &h[2..]),
                 Some(h) => format!("Connect to {h} over the internet"),
@@ -62,7 +74,7 @@ impl Permission {
     }
 
     pub fn is_warning(s: &str) -> bool {
-        s == "terms:write" || s == "srs:write" || s.starts_with("net:")
+        s == "terms:write" || s == "srs:write" || s == "microphone" || s.starts_with("net:")
     }
 }
 
@@ -101,7 +113,10 @@ pub fn allows(manifest: &Manifest, need: &Need) -> bool {
         | (Permission::EventsRead, Need::EventsRead)
         | (Permission::DictRead, Need::DictRead)
         | (Permission::SrsRead, Need::SrsRead)
-        | (Permission::SrsWrite, Need::SrsWrite) => true,
+        | (Permission::SrsWrite, Need::SrsWrite)
+        | (Permission::MediaRead, Need::MediaRead)
+        | (Permission::LibraryRead, Need::LibraryRead)
+        | (Permission::Microphone, Need::Microphone) => true,
         // Changing cards implies reading them.
         (Permission::SrsWrite, Need::SrsRead) => true,
         // Writing implies the ability to read what you're allowed to change.
@@ -213,6 +228,28 @@ mod tests {
         ] {
             assert!(check_net(&m, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn library_and_microphone_permissions() {
+        assert_eq!(Permission::parse("library:read").unwrap(), Permission::LibraryRead);
+        assert_eq!(Permission::parse("microphone").unwrap(), Permission::Microphone);
+        assert!(Permission::is_warning("microphone") && !Permission::is_warning("library:read"));
+        assert!(Permission::describe("microphone").contains("red bar"));
+        let m = manifest(&["microphone"]);
+        assert!(allows(&m, &Need::Microphone) && !allows(&m, &Need::LibraryRead) && !allows(&m, &Need::MediaRead));
+        let l = manifest(&["library:read", "media:read"]);
+        assert!(allows(&l, &Need::LibraryRead) && !allows(&l, &Need::Microphone));
+    }
+
+    #[test]
+    fn media_read_parses_and_grants_nothing_else() {
+        assert_eq!(Permission::parse("media:read").unwrap(), Permission::MediaRead);
+        assert!(!Permission::is_warning("media:read"));
+        assert!(Permission::describe("media:read").contains("audio"));
+        let m = manifest(&["media:read"]);
+        assert!(allows(&m, &Need::MediaRead) && !allows(&m, &Need::TermsRead) && !allows(&m, &Need::SrsRead));
+        assert!(!allows(&manifest(&["terms:write", "srs:write"]), &Need::MediaRead));
     }
 
     #[test]

@@ -120,8 +120,8 @@ pub fn resolve(input: &Input) -> Resolved {
             why(&m.id, format!("needs host API {}, this app provides {API_VERSION}", m.api_version));
             continue;
         }
-        if m.runtime.ty == RuntimeType::Native {
-            why(&m.id, "native extensions are not supported yet".into());
+        if m.runtime.ty == RuntimeType::Native && (input.platform == "ios" || m.library_for_device().is_none()) {
+            why(&m.id, "not available on this device".into());
             continue;
         }
         live.insert(&m.id, c);
@@ -590,12 +590,21 @@ mod tests {
     }
 
     #[test]
-    fn native_runtime_is_disabled_with_a_reason() {
-        let ms = [ext("n", |v| {
-            v["runtime"] = json!({ "type": "native", "entry": "lib.so" });
-            v["platforms"] = json!(["linux"]);
-        })];
-        let r = run(&ms, "es", |c| c.platform = "linux".into());
-        assert!(reason(&r, "n").contains("native"));
+    fn native_runtime_needs_a_library_for_this_device() {
+        let native = |libs: serde_json::Value| {
+            ext("n", |v| {
+                v["runtime"] = json!({ "type": "native", "entry": "main.js", "libraries": libs });
+                v["platforms"] = json!(["linux", "macos", "windows", "android", "ios"]);
+            })
+        };
+        let mine = crate::manifest::library_keys()[0].clone();
+        let ok = [native(json!({ mine.clone(): "lib/x" }))];
+        let r = run(&ok, "es", |c| c.platform = crate::host::platform().into());
+        assert!(!r.disabled.iter().any(|d| d.id == "n"), "has a library for this device");
+        let other = [native(json!({ "windows-aarch64": "lib/x" }))];
+        let r = run(&other, "es", |c| c.platform = crate::host::platform().into());
+        assert_eq!(reason(&r, "n"), "not available on this device");
+        let r = run(&ok, "es", |c| c.platform = "ios".into());
+        assert_eq!(reason(&r, "n"), "not available on this device");
     }
 }

@@ -28,7 +28,13 @@
       "required": ["type"],
       "properties": {
         "type": { "enum": ["declarative", "js", "wasm", "native"] },
-        "entry": { "type": "string", "description": "Path of the entry module inside the extension folder" }
+        "entry": { "type": "string", "description": "Path of the entry module inside the extension folder" },
+        "libraries": {
+          "type": "object",
+          "description": "type=native only (SPEC §18.1): library path per <os>-<arch> key; macos-universal matches both Mac architectures",
+          "propertyNames": { "enum": ["macos-universal", "macos-aarch64", "macos-x86_64", "windows-x86_64", "windows-aarch64", "linux-x86_64", "linux-aarch64", "android-arm64"] },
+          "additionalProperties": { "type": "string" }
+        }
       }
     },
     "platforms": {
@@ -37,7 +43,7 @@
     },
     "permissions": {
       "type": "array",
-      "items": { "type": "string", "pattern": "^(terms:read|terms:write|events:read|dict:read|srs:read|srs:write|net:(\\*\\.)?[A-Za-z0-9.-]+)$" }
+      "items": { "type": "string", "pattern": "^(terms:read|terms:write|events:read|dict:read|srs:read|srs:write|media:read|library:read|microphone|net:(\\*\\.)?[A-Za-z0-9.-]+)$" }
     },
     "contributes": {
       "type": "object",
@@ -96,6 +102,37 @@
             "type": "object",
             "required": ["id", "title", "command"],
             "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "command": { "type": "string" } }
+          }
+        },
+        "cueActions": {
+          "type": "array",
+          "description": "Buttons on a cue row in the cue-synced reader (SPEC §18.2); the command gets {workId, partId, language, cue: {start, end, mediaHash, text, a, b}}",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "command"],
+            "properties": { "id": { "type": "string" }, "title": { "type": "string", "maxLength": 40 }, "command": { "type": "string" } }
+          }
+        },
+        "minimalPairs": {
+          "type": "array",
+          "description": "Data files of minimal-pair sets for the practice module (SPEC §18.7); language extensions may contribute them without code",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "file"],
+            "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "file": { "type": "string", "description": "Path inside the extension" } }
+          }
+        },
+        "transcribers": {
+          "type": "array",
+          "description": "Speech to text for audio parts (SPEC §18.3); needs the media:read permission. The host calls the worker's transcribe hook",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "languages"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "languages": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Language ids, or \"*\"" }
+            }
           }
         },
         "lookupProviders": {

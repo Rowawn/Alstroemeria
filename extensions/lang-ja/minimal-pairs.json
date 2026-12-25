@@ -1,0 +1,295 @@
+{
+ "sets": [
+  {
+   "id": "long-vowels",
+   "title": "Long vowels",
+   "description": "A short vowel against a long one (おばさん / おばあさん).",
+   "items": [
+    {
+     "a": "おばさん",
+     "b": "おばあさん",
+     "glossA": "aunt",
+     "glossB": "grandmother"
+    },
+    {
+     "a": "おじさん",
+     "b": "おじいさん",
+     "glossA": "uncle",
+     "glossB": "grandfather"
+    },
+    {
+     "a": "ビル",
+     "b": "ビール",
+     "glossA": "building",
+     "glossB": "beer"
+    },
+    {
+     "a": "ゆき",
+     "b": "ゆうき",
+     "glossA": "snow",
+     "glossB": "courage"
+    },
+    {
+     "a": "とる",
+     "b": "とおる",
+     "glossA": "to take",
+     "glossB": "to pass through"
+    },
+    {
+     "a": "いえ",
+     "b": "いいえ",
+     "glossA": "house",
+     "glossB": "no"
+    },
+    {
+     "a": "しゅじん",
+     "b": "しゅうじん",
+     "glossA": "husband",
+     "glossB": "prisoner"
+    },
+    {
+     "a": "さと",
+     "b": "さとう",
+     "glossA": "village",
+     "glossB": "sugar"
+    },
+    {
+     "a": "とし",
+     "b": "とうし",
+     "glossA": "year; city",
+     "glossB": "investment"
+    },
+    {
+     "a": "せき",
+     "b": "せいき",
+     "glossA": "seat",
+     "glossB": "century"
+    },
+    {
+     "a": "ほし",
+     "b": "ほうし",
+     "glossA": "star",
+     "glossB": "priest"
+    },
+    {
+     "a": "こうじ",
+     "b": "こじ",
+     "glossA": "construction",
+     "glossB": "orphan"
+    },
+    {
+     "a": "くうき",
+     "b": "くき",
+     "glossA": "air",
+     "glossB": "stem"
+    },
+    {
+     "a": "ばあい",
+     "b": "ばい",
+     "glossA": "case, occasion",
+     "glossB": "double"
+    },
+    {
+     "a": "きて",
+     "b": "きいて",
+     "glossA": "come and…",
+     "glossB": "listening"
+    },
+    {
+     "a": "ええ",
+     "b": "え",
+     "glossA": "yes",
+     "glossB": "picture"
+    },
+    {
+     "a": "とり",
+     "b": "とりい",
+     "glossA": "bird",
+     "glossB": "torii gate"
+    }
+   ]
+  },
+  {
+   "id": "geminate",
+   "title": "Geminate っ",
+   "description": "A single consonant against a doubled one (かた / かった).",
+   "items": [
+    {
+     "a": "かた",
+     "b": "かった",
+     "glossA": "shoulder",
+     "glossB": "won; bought"
+    },
+    {
+     "a": "きて",
+     "b": "きって",
+     "glossA": "come and…",
+     "glossB": "stamp"
+    },
+    {
+     "a": "おと",
+     "b": "おっと",
+     "glossA": "sound",
+     "glossB": "husband"
+    },
+    {
+     "a": "さか",
+     "b": "さっか",
+     "glossA": "slope",
+     "glossB": "writer"
+    },
+    {
+     "a": "ぶか",
+     "b": "ぶっか",
+     "glossA": "subordinate",
+     "glossB": "prices"
+    },
+    {
+     "a": "かさい",
+     "b": "かっさい",
+     "glossA": "fire",
+     "glossB": "applause"
+    },
+    {
+     "a": "いしょう",
+     "b": "いっしょう",
+     "glossA": "costume",
+     "glossB": "whole life"
+    },
+    {
+     "a": "はか",
+     "b": "はっか",
+     "glossA": "grave",
+     "glossB": "mint"
+    },
+    {
+     "a": "いた",
+     "b": "いった",
+     "glossA": "was there",
+     "glossB": "went"
+    },
+    {
+     "a": "もと",
+     "b": "もっと",
+     "glossA": "origin",
+     "glossB": "more"
+    },
+    {
+     "a": "あさり",
+     "b": "あっさり",
+     "glossA": "clam",
+     "glossB": "plainly"
+    },
+    {
+     "a": "かこ",
+     "b": "かっこ",
+     "glossA": "the past",
+     "glossB": "parenthesis"
+    },
+    {
+     "a": "さき",
+     "b": "さっき",
+     "glossA": "tip, ahead",
+     "glossB": "a moment ago"
+    },
+    {
+     "a": "いか",
+     "b": "いっか",
+     "glossA": "squid",
+     "glossB": "a family"
+    },
+    {
+     "a": "まて",
+     "b": "まって",
+     "glossA": "wait! (command)",
+     "glossB": "waiting; wait (and…)"
+    },
+    {
+     "a": "にし",
+     "b": "にっし",
+     "glossA": "west",
+     "glossB": "diary"
+    }
+   ]
+  },
+  {
+   "id": "n-vowel",
+   "title": "ん before a vowel",
+   "description": "ん before a vowel nasalises it (しんあい / しあい).",
+   "items": [
+    {
+     "a": "しんあい",
+     "b": "しあい",
+     "glossA": "affection",
+     "glossB": "match, game"
+    },
+    {
+     "a": "きんいろ",
+     "b": "きいろ",
+     "glossA": "gold colour",
+     "glossB": "yellow"
+    },
+    {
+     "a": "かんえん",
+     "b": "かえん",
+     "glossA": "hepatitis",
+     "glossB": "flame"
+    },
+    {
+     "a": "こんや",
+     "b": "こや",
+     "glossA": "tonight",
+     "glossB": "hut"
+    },
+    {
+     "a": "しんや",
+     "b": "しや",
+     "glossA": "midnight",
+     "glossB": "field of view"
+    },
+    {
+     "a": "しんい",
+     "b": "しい",
+     "glossA": "true intention",
+     "glossB": "arbitrariness"
+    },
+    {
+     "a": "こんい",
+     "b": "こい",
+     "glossA": "intimacy",
+     "glossB": "carp; love"
+    },
+    {
+     "a": "さんいん",
+     "b": "さいん",
+     "glossA": "San'in region",
+     "glossB": "signature"
+    },
+    {
+     "a": "じんいん",
+     "b": "じいん",
+     "glossA": "personnel",
+     "glossB": "temple"
+    },
+    {
+     "a": "しんえい",
+     "b": "しえい",
+     "glossA": "guard",
+     "glossB": "municipal"
+    },
+    {
+     "a": "かんい",
+     "b": "かい",
+     "glossA": "simplified",
+     "glossB": "shellfish"
+    },
+    {
+     "a": "ほんあん",
+     "b": "ほあん",
+     "glossA": "adaptation",
+     "glossB": "public safety"
+    }
+   ]
+  }
+ ]
+}

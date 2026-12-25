@@ -53,3 +53,16 @@ jobs:
       - run: npm run build:extensions
       - run: npm run build -w ui
       - run: cargo check --workspace --target x86_64-pc-windows-msvc
+
+  # The Whisper native extension (SPEC §18.6) is outside the workspace so `cargo test --workspace` never builds whisper.cpp:
+  # it builds and runs its unit tests here. The real-clip test needs a model and is skipped without ALST_WHISPER_FIXTURES.
+  native-whisper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: extensions/native-whisper
+      - run: cargo test --release
+        working-directory: extensions/native-whisper

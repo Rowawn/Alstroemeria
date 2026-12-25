@@ -15,7 +15,9 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+mod audio;
 mod ext;
+mod native;
 mod media;
 mod langdata;
 mod pack;
@@ -46,6 +48,9 @@ pub(crate) struct AppState {
     packs: Mutex<HashMap<String, pack::OpenPack>>,
     /// A `.alpack` the OS asked us to open before the UI could take it.
     pending_pack: Mutex<Option<String>>,
+    /// Loaded native extension libraries (SPEC §18.1) and their calls in flight.
+    natives: alst_ext::native::Natives,
+    native_jobs: Mutex<native::Jobs>,
 }
 
 type Res<T> = Result<T, String>;
@@ -145,6 +150,33 @@ struct LanguageInfo {
     scan_lookup: bool,
     /// No spaces between words (affects reader CSS).
     spaceless: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct CueIn {
+    start: i64,
+    end: i64,
+    text: String,
+}
+
+/// Write a transcript an extension made for a work's audio file (SPEC §18.3). Resolves with the new part ids.
+#[tauri::command]
+async fn set_transcript(state: State<'_, AppState>, work_id: String, media_hash: String, cues: Vec<CueIn>) -> Res<Vec<String>> {
+    if cues.len() > 50_000 {
+        return Err("the transcript has too many cues".into());
+    }
+    let language = state.store()?.get_work(&work_id).map_err(err)?.language;
+    let lang = state.lang(&language)?;
+    state.require_langdata(&lang)?;
+    let cues: Vec<alst_text::cues::Cue> = cues.into_iter().map(|c| alst_text::cues::Cue { start: c.start, end: c.end, text: c.text }).collect();
+    let (store, media) = (state.store.clone(), state.media.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = alst_pack::sources::Env { store: &store, media: &media, lang: &lang };
+        env.set_transcript(&work_id, &media_hash, &cues)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -586,7 +618,9 @@ pub fn run() {
             let ext_root = dir.join("extensions");
             let mut store = Store::open(&db_path)?;
             alst_srs::attach(&mut store);
-            let registry = alst_ext::Registry::load(&alst_ext::registry::BUNDLED, Some(&ext_root));
+            let mut registry = alst_ext::Registry::load(&alst_ext::registry::BUNDLED, Some(&ext_root));
+            let natives = alst_ext::native::Natives::new(&dir);
+            registry.compute_blocked(&store.native_approved()?, &dir);
             let languages = alst_ext::host::language_defs(&registry, &store)?;
             let deinflectors = alst_ext::host::deinflectors(&registry, &store)?;
             let event_cursor = AtomicI64::new(store.last_event_rowid()?);
@@ -606,6 +640,8 @@ pub fn run() {
                 langdata_jobs: Mutex::new(HashMap::new()),
                 packs: Mutex::new(HashMap::new()),
                 pending_pack: Mutex::new(None),
+                natives,
+                native_jobs: Mutex::new(native::Jobs::default()),
             });
             // Windows and Linux pass the file to open on the command line (macOS sends `RunEvent::Opened`).
             #[cfg(desktop)]
@@ -620,12 +656,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_languages,
+            set_transcript,
             list_works,
             list_parts,
             create_work,
             import_epub,
             import_url,
             media::media_upload_begin,
+            media::recording_save,
             media::media_upload_chunk,
             media::import_media_file,
             media::podcast_feed,
@@ -679,8 +717,11 @@ pub fn run() {
             ext::resolve_extensions,
             ext::inspect_extension,
             ext::install_extension,
+            ext::native_pins,
+            ext::install_pinned,
             ext::uninstall_extension,
             ext::set_extension_enabled,
+            ext::allow_native_extension,
             ext::set_extension_languages,
             ext::set_extension_settings,
             ext::set_provider,

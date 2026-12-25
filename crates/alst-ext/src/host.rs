@@ -66,6 +66,10 @@ pub struct ExtInfo {
     pub permissions: Vec<PermInfo>,
     pub platforms: Option<Vec<String>>,
     pub contributes: Contributes,
+    /// Native runtime (SPEC §18.1): runs unsandboxed code from a library.
+    pub native: bool,
+    /// Why a native extension may not run here yet (not confirmed on this device, or crashed the app).
+    pub blocked: Option<String>,
     /// Declared contribution kinds this version of the host ignores.
     pub unsupported: Vec<&'static str>,
     pub enabled: bool,
@@ -96,11 +100,19 @@ pub fn ext_info(m: &Manifest, source: Source, state: Option<&UserState>) -> ExtI
         permissions: perm_infos(m),
         platforms: m.platforms.clone(),
         contributes: m.contributes.clone(),
+        native: m.is_native(),
+        blocked: None,
         unsupported: m.contributes.unsupported(),
         enabled: st.enabled,
         languages: st.languages.clone(),
         settings: settings_with_defaults(m, &st.settings),
     }
+}
+
+fn info_with_block(registry: &Registry, m: &Manifest, source: Source, state: Option<&UserState>) -> ExtInfo {
+    let mut i = ext_info(m, source, state);
+    i.blocked = registry.blocked.get(&m.id).cloned();
+    i
 }
 
 pub fn user_states(store: &Store) -> Result<HashMap<String, UserState>> {
@@ -122,7 +134,7 @@ pub struct ExtensionList {
 pub fn list(registry: &Registry, store: &Store) -> Result<ExtensionList> {
     let states = user_states(store)?;
     Ok(ExtensionList {
-        extensions: registry.all().map(|e| ext_info(&e.manifest, e.source, states.get(&e.manifest.id))).collect(),
+        extensions: registry.all().map(|e| info_with_block(registry, &e.manifest, e.source, states.get(&e.manifest.id))).collect(),
         errors: registry.errors.clone(),
         platform: platform(),
     })
@@ -170,10 +182,13 @@ pub fn resolve_language(registry: &Registry, store: &Store, language: &str, plat
         .map_err(core_err)?
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let candidates =
-        registry.all().map(|e| Candidate { manifest: &e.manifest, bundled: e.source == Source::Bundled }).collect();
+    let candidates = registry
+        .all()
+        .filter(|e| !registry.blocked.contains_key(&e.manifest.id))
+        .map(|e| Candidate { manifest: &e.manifest, bundled: e.source == Source::Bundled })
+        .collect();
     let r = resolve(&Input { language, platform, candidates, state: &states, providers: &providers, decorator_order: &order });
-    let info = |id: &str| registry.get(id).map(|e| ext_info(&e.manifest, e.source, states.get(id)));
+    let info = |id: &str| registry.get(id).map(|e| info_with_block(registry, &e.manifest, e.source, states.get(id)));
     let view = ResolvedView {
         language: language.to_string(),
         active: r.active.iter().filter_map(|id| info(id)).collect(),
@@ -187,6 +202,11 @@ pub fn resolve_language(registry: &Registry, store: &Store, language: &str, plat
                 name: registry.get(&d.id).map_or_else(|| d.id.clone(), |e| e.manifest.name.clone()),
                 reason: d.reason.clone(),
             })
+            .chain(registry.blocked.iter().filter_map(|(id, reason)| {
+                let e = registry.get(id)?;
+                let enabled = states.get(id).is_none_or(|s| s.enabled);
+                (enabled && e.manifest.targets_language(language)).then(|| DisabledView { id: id.clone(), name: e.manifest.name.clone(), reason: reason.clone() })
+            }))
             .collect(),
         provider_choices: r.provider_choices.clone(),
         fingerprint: r.fingerprint.clone(),
@@ -246,6 +266,8 @@ pub struct HostCtx<'a> {
     pub languages: &'a [LanguageDef],
     /// Media store, scratch and export folders for `srs.importApkg` / `srs.exportApkg` (SPEC §11.8).
     pub srs: Option<crate::srs_api::SrsEnv<'a>>,
+    /// `<app-data>/recordings` for `audio.recordings.*` (SPEC §18.4).
+    pub recordings: Option<&'a std::path::Path>,
 }
 
 fn params<T: for<'de> Deserialize<'de>>(p: &Value) -> Result<T> {
@@ -267,6 +289,9 @@ fn manifest_of<'a>(registry: &'a Registry, id: &str) -> Result<&'a Manifest> {
 /// Check that the extension exists and is enabled; returns its manifest.
 fn active_manifest<'a>(registry: &'a Registry, store: &Store, id: &str) -> Result<&'a Manifest> {
     let m = manifest_of(registry, id)?;
+    if let Some(why) = registry.blocked.get(id) {
+        return Err(Error::Permission(format!("extension '{id}' is blocked: {why}")));
+    }
     if !user_states(store)?.get(id).is_none_or(|s| s.enabled) {
         return Err(Error::Permission(format!("extension '{id}' is disabled")));
     }
@@ -284,12 +309,44 @@ pub fn net_fetch(manifest: &Manifest, p: &Value) -> Result<Value> {
     serde_json::to_value(fetch(manifest, &req)?).map_err(|e| Error::Net(e.to_string()))
 }
 
+#[derive(Deserialize)]
+struct IdParam {
+    id: String,
+}
+
+/// Declared data contributions of enabled extensions for `point` (SPEC §18.2): `[{extensionId, item}]`. The UI adds `baseUrl`.
+pub fn contributions(registry: &Registry, store: &Store, point: &str, language: Option<&str>) -> Result<Vec<Value>> {
+    let states = user_states(store)?;
+    let mut out = Vec::new();
+    for e in registry.all() {
+        let m = &e.manifest;
+        if registry.blocked.contains_key(&m.id) || !states.get(&m.id).is_none_or(|s| s.enabled) {
+            continue;
+        }
+        if language.is_some_and(|l| !m.targets_language(l)) {
+            continue;
+        }
+        let items: Vec<Value> = match point {
+            "minimalPairs" => m.contributes.minimal_pairs.iter().map(|x| json!(x)).collect(),
+            "cueActions" => m.contributes.cue_actions.iter().map(|x| json!(x)).collect(),
+            "transcribers" => m.contributes.transcribers.iter().map(|x| json!(x)).collect(),
+            _ => return Err(Error::Invalid(format!("unknown contribution point '{point}'"))),
+        };
+        out.extend(items.into_iter().map(|item| json!({ "extensionId": m.id, "item": item })));
+    }
+    Ok(out)
+}
+
 pub fn manifest_for_call(registry: &Registry, store: &Store, ext_id: &str) -> Result<Manifest> {
     active_manifest(registry, store, ext_id).cloned()
 }
 
 pub fn call(ctx: &mut HostCtx, ext_id: &str, method: &str, p: &Value) -> Result<Value> {
     let m = active_manifest(ctx.registry, ctx.store, ext_id)?.clone();
+    if let Some(name) = method.strip_prefix("audio.recordings.") {
+        let dir = ctx.recordings.ok_or_else(|| Error::Invalid("recordings are not available here".into()))?;
+        return crate::recordings::call(ctx.store, dir, &m, name, p);
+    }
     if let Some(name) = method.strip_prefix("srs.") {
         return crate::srs_api::call(ctx.store, ctx.languages, ctx.srs.as_ref(), &m, name, p);
     }
@@ -425,6 +482,64 @@ pub fn call(ctx: &mut HostCtx, ext_id: &str, method: &str, p: &Value) -> Result<
             };
             Ok(json!(ctx.store.events_query(ty.as_deref(), since, limit.unwrap_or(100).min(1000)).map_err(core_err)?))
         }
+        "core.tokenize" => {
+            #[derive(Deserialize)]
+            struct P {
+                language: String,
+                text: String,
+            }
+            let P { language, text } = params(p)?;
+            if text.len() > 10_000 {
+                return Err(Error::Invalid("text is limited to 10,000 bytes".into()));
+            }
+            let lang = ctx.languages.iter().find(|l| l.id == language).ok_or_else(|| Error::Invalid(format!("language '{language}' is not installed")))?;
+            if let Some(id) = lang.langdata_missing() {
+                return Err(Error::Invalid(format!("langdata:{id}")));
+            }
+            Ok(json!(lang
+                .tokenize_flat(&text)
+                .into_iter()
+                .map(|t| json!({
+                    "text": t.text, "norm": t.norm, "isWord": t.is_word, "start": t.start, "end": t.end,
+                    "reading": t.ann.get("ja.reading").cloned().unwrap_or(Value::Null),
+                }))
+                .collect::<Vec<_>>()))
+        }
+        "library.works" => {
+            need(&m, Need::LibraryRead, "library:read")?;
+            #[derive(Deserialize, Default)]
+            #[serde(default)]
+            struct P {
+                language: Option<String>,
+                timed: bool,
+            }
+            let P { language, timed } = params(p)?;
+            Ok(json!(ctx.store.library_works(language.as_deref(), timed).map_err(core_err)?))
+        }
+        "library.parts" => {
+            need(&m, Need::LibraryRead, "library:read")?;
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P {
+                work_id: String,
+            }
+            let P { work_id } = params(p)?;
+            Ok(json!(ctx.store.library_parts(&work_id).map_err(core_err)?))
+        }
+        "library.part" => {
+            need(&m, Need::LibraryRead, "library:read")?;
+            let k: IdParam = params(p)?;
+            Ok(json!(ctx.store.library_part(&k.id).map_err(core_err)?))
+        }
+        "extensions.contributions" => {
+            #[derive(Deserialize)]
+            struct P {
+                point: String,
+                language: Option<String>,
+            }
+            let P { point, language } = params(p)?;
+            Ok(json!(contributions(ctx.registry, ctx.store, &point, language.as_deref())?))
+        }
         "dict.lookup" => {
             need(&m, Need::DictRead, "dict:read")?;
             #[derive(Deserialize)]
@@ -518,7 +633,7 @@ mod tests {
         }
 
         fn call(&mut self, ext: &str, method: &str, p: Value) -> Result<Value> {
-            call(&mut HostCtx { registry: &self.registry, store: &mut self.store, languages: &self.languages, srs: None }, ext, method, &p)
+            call(&mut HostCtx { registry: &self.registry, store: &mut self.store, languages: &self.languages, srs: None, recordings: None }, ext, method, &p)
         }
     }
 
@@ -759,5 +874,72 @@ mod tests {
         assert!(f.call("a.write", "srs.decks", json!({})).unwrap().as_array().unwrap().is_empty());
         let again = f.call("a.write", "srs.addTerm", json!({ "language": "es", "text": "gato" })).unwrap();
         assert_eq!(again["created"].as_array().unwrap().len(), 1, "a deleted deck's word can be added again");
+    }
+
+    #[test]
+    fn library_reads_need_library_read_and_contributions_list_enabled_extensions() {
+        let mut f = Fixture::new(
+            "library",
+            &[
+                ("a.none", json!({})),
+                ("a.lib", json!({ "permissions": ["library:read"] })),
+                (
+                    "a.cues",
+                    json!({
+                        "contributes": { "commands": [{ "id": "go", "title": "Go" }], "cueActions": [{ "id": "go", "title": "Go", "command": "go" }] }
+                    }),
+                ),
+            ],
+        );
+        let timing = r#"{"v":1,"cues":[{"start":0,"end":900,"a":0,"b":4}]}"#;
+        let mut w = alst_core::NewWork::text("es", "Con audio", "hola");
+        w.parts[0].media_hash = Some("ab".repeat(32));
+        w.parts[0].timing = Some(timing.into());
+        let timed = f.store.create_work(w).unwrap();
+        let plain = f.store.create_work(alst_core::NewWork::text("es", "Solo texto", "uno dos")).unwrap();
+        f.store.create_work(alst_core::NewWork::text("ja", "日本語", "こんにちは")).unwrap();
+
+        // Tokenising is open to every extension: it only works on the text it is given.
+        let toks = f.call("a.none", "core.tokenize", json!({ "language": "es", "text": "¡Hola, Mundo!" })).unwrap();
+        let words: Vec<(String, String)> = toks.as_array().unwrap().iter().filter(|t| t["isWord"] == true).map(|t| (t["text"].as_str().unwrap().into(), t["norm"].as_str().unwrap().into())).collect();
+        assert_eq!(words, vec![("Hola".into(), "hola".into()), ("Mundo".into(), "mundo".into())]);
+        assert!(f.call("a.none", "core.tokenize", json!({ "language": "xx", "text": "a" })).is_err());
+        assert!(f.call("a.none", "core.tokenize", json!({ "language": "es", "text": "x".repeat(10_001) })).is_err());
+        assert!(denied(f.call("a.none", "library.works", json!({}))));
+        assert!(denied(f.call("a.none", "library.part", json!({ "id": "x" }))));
+        let all = f.call("a.lib", "library.works", json!({})).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 3);
+        let es = f.call("a.lib", "library.works", json!({ "language": "es" })).unwrap();
+        assert_eq!(es.as_array().unwrap().len(), 2);
+        let t = f.call("a.lib", "library.works", json!({ "language": "es", "timed": true })).unwrap();
+        let t = t.as_array().unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!((t[0]["id"].clone(), t[0]["timedParts"].clone()), (json!(timed.id), json!(1)));
+        let part_id = t[0]["firstPartId"].as_str().unwrap().to_string();
+        let part = f.call("a.lib", "library.part", json!({ "id": part_id })).unwrap();
+        assert_eq!((part["text"].clone(), part["language"].clone(), part["title"].clone()), (json!("hola"), json!("es"), json!("Con audio")));
+        assert_eq!(part["mediaHash"], json!("ab".repeat(32)));
+        assert_eq!(part["timing"]["cues"][0]["end"], 900);
+        let plain_part = f.store.list_parts(&plain.id).unwrap()[0].id.clone();
+        assert_eq!(f.call("a.lib", "library.part", json!({ "id": plain_part })).unwrap()["timing"], Value::Null);
+        assert!(f.call("a.lib", "library.part", json!({ "id": "nope" })).is_err());
+        let parts = f.call("a.lib", "library.parts", json!({ "workId": timed.id })).unwrap();
+        assert_eq!((parts[0]["timed"].clone(), parts[0]["idx"].clone()), (json!(true), json!(0)));
+        assert_eq!(f.call("a.lib", "library.parts", json!({ "workId": plain.id })).unwrap()[0]["timed"], json!(false));
+        assert!(denied(f.call("a.none", "library.parts", json!({ "workId": plain.id }))));
+
+        // Contributions are open to every extension and cover enabled extensions only.
+        let of = |f: &mut Fixture, id: &str| -> Vec<Value> {
+            f.call("a.none", "extensions.contributions", json!({ "point": "cueActions" })).unwrap().as_array().unwrap().iter().filter(|c| c["extensionId"] == id).cloned().collect()
+        };
+        assert_eq!(of(&mut f, "a.cues"), vec![json!({ "extensionId": "a.cues", "item": { "id": "go", "title": "Go", "command": "go" } })]);
+        assert_eq!(of(&mut f, "module.practice").len(), 2, "the bundled practice module contributes Shadow and Dictation");
+        f.store.set_ext_state("a.cues", Some(false), None, None).unwrap();
+        assert!(of(&mut f, "a.cues").is_empty());
+        let pairs = f.call("a.none", "extensions.contributions", json!({ "point": "minimalPairs", "language": "es" })).unwrap();
+        assert!(pairs.as_array().unwrap().iter().any(|c| c["extensionId"] == "lang.es" && c["item"]["file"] == "minimal-pairs.json"));
+        let ja = f.call("a.none", "extensions.contributions", json!({ "point": "minimalPairs", "language": "ja" })).unwrap();
+        assert!(ja.as_array().unwrap().iter().all(|c| c["extensionId"] != "lang.es"), "only the language's own sets");
+        assert!(f.call("a.none", "extensions.contributions", json!({ "point": "nope" })).is_err());
     }
 }

@@ -25,6 +25,7 @@ class MainActivity : TauriActivity() {
   // The UI asks for local network access when the Devices tab or pairing opens (SPEC §9), through this bridge.
   override fun onWebViewCreate(webView: WebView) {
     webView.addJavascriptInterface(Bridge(), "AlstAndroid")
+    webView.addJavascriptInterface(AlstTts(this), "AlstTts")
   }
 
   private inner class Bridge {

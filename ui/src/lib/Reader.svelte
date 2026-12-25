@@ -7,6 +7,8 @@
   import type { MergedHints } from "./ext/hints";
   import { hintStyle } from "./ext/render";
   import type { ExtInfo, LookupSection, ResolvedView, Token } from "./ext/types";
+  import { cancel as cancelTranscribe, jobs as transcribing, transcribe, transcribersFor } from "./ext/transcribe.svelte";
+  import { toast } from "./notify.svelte";
   import LangData from "./LangData.svelte";
   import { langdata, needsLangData } from "./langdata-state.svelte";
   import PanelHost from "./PanelHost.svelte";
@@ -207,6 +209,48 @@
       downloadError = String(e);
     } finally {
       downloading = false;
+    }
+  }
+
+  // Cue actions (SPEC §18.2): buttons contributed by extensions on each cue row of a cue-synced part.
+  const cueActions = $derived((resolved?.active ?? []).flatMap((ext) => (ext.contributes.cueActions ?? []).map((a) => ({ ext, a }))));
+
+  async function runCueAction(ext: ExtInfo, command: string, k: number) {
+    const c = cues?.[k];
+    if (!c || !view) return;
+    const text = (groups[k] ?? []).map((i) => units[i].text).join("");
+    try {
+      await extHost.runCommand($state.snapshot(ext) as ExtInfo, view.work.language, command, {
+        workId: view.work.id,
+        partId,
+        language: view.work.language,
+        cue: { start: c.start, end: c.end, mediaHash: view.media?.hash, text, a: c.a, b: c.b },
+      });
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  // Transcription (SPEC §18.3): a part with audio and no text offers the active transcribers.
+  const transcribers = $derived(view && resolved ? transcribersFor(resolved.active, view.work.language) : []);
+  const needsTranscript = $derived(!!view?.media?.present && !view.timing && view.units.length === 0);
+  let transcriberChoice = $state("");
+  let transcribeError = $state("");
+  const myJob = $derived(view?.media ? transcribing[view.media.hash] : undefined);
+
+  async function startTranscribe() {
+    if (!view?.media || !resolved) return;
+    const t = transcribers.find((x) => `${x.ext.id}/${x.id}` === transcriberChoice) ?? transcribers[0];
+    if (!t) return;
+    transcribeError = "";
+    const workId = view.work.id;
+    try {
+      const ids = await transcribe(extHost, $state.snapshot(t.ext) as ExtInfo, view.work.language, workId, view.media.hash);
+      toast("Transcript added");
+      if (ids[0]) onOpen(ids[0]);
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      if (m !== "cancelled") transcribeError = m;
     }
   }
 
@@ -485,6 +529,31 @@
         </div>
       {/if}
 
+      {#if needsTranscript || myJob}
+        <div class="transcribe">
+          {#if myJob}
+            <div class="row">
+              <span class="grow">{myJob.extName}: {myJob.message}</span>
+              <button onclick={() => cancelTranscribe(extHost, myJob.mediaHash)} disabled={myJob.cancelled}>Cancel</button>
+            </div>
+            <progress max="1" value={myJob.fraction}></progress>
+          {:else if transcribers.length}
+            <p>This audio has no text yet.</p>
+            <div class="row">
+              {#if transcribers.length > 1}
+                <select bind:value={transcriberChoice}>
+                  {#each transcribers as t (t.ext.id + t.id)}<option value={`${t.ext.id}/${t.id}`}>{t.title}</option>{/each}
+                </select>
+              {/if}
+              <button class="primary" onclick={startTranscribe}>Transcribe{transcribers.length === 1 ? ` with ${transcribers[0].title}` : ""}</button>
+            </div>
+          {:else}
+            <p class="muted">This audio has no text yet. Install a transcriber (for example Whisper, under Settings → Transcription) to write it.</p>
+          {/if}
+          {#if transcribeError}<p class="error">{transcribeError}</p>{/if}
+        </div>
+      {/if}
+
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="text" class:cued={!!cues} class:cjk={language?.spaceless} lang={language?.id} dir={view.rtl ? "rtl" : "ltr"} onmouseup={onPointerUp}>
         {#if cues}
@@ -493,6 +562,9 @@
             <div class="cue" class:cur={k === cur} data-cue={k} onclick={(e) => cueClick(e, k)}>
               <button class="cue-play" aria-label={`Play from ${clock(c.start)}`} onclick={() => seek(k)}>▶ {clock(c.start)}</button>
               <span class="ctext">{#each groups[k] as i}{@render unitView(units[i], i)}{/each}</span>
+              {#each cueActions as { ext, a } (ext.id + a.id)}
+                <button class="cue-action" onclick={(e) => (e.stopPropagation(), runCueAction(ext, a.command, k))}>{a.title}</button>
+              {/each}
             </div>
           {/each}
         {:else}
@@ -578,6 +650,20 @@
 {/if}
 
 <style>
+  .cue-action {
+    margin-left: 0.4rem;
+    font-size: 0.78rem;
+    padding: 0.1rem 0.5rem;
+  }
+  .transcribe {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.5rem 0.7rem;
+    margin: 0.5rem 0;
+  }
+  .transcribe progress {
+    width: 100%;
+  }
   .layout {
     display: grid;
     grid-template-columns: 1fr;

@@ -75,6 +75,11 @@ pub fn read_package(bytes: &[u8]) -> Result<Package> {
             return bad(format!("runtime.entry '{entry}' is not in the package"));
         }
     }
+    for (key, lib) in manifest.runtime.libraries.iter().flatten() {
+        if !has(lib) {
+            return bad(format!("library '{key}' ({lib}) is not in the package"));
+        }
+    }
     for p in &manifest.contributes.panels {
         if !has(&p.entry) {
             return bad(format!("panel '{}' entry '{}' is not in the package", p.id, p.entry));

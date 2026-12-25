@@ -55,6 +55,30 @@ export const alst = {
   },
   /** `alst.srs.<method>(params)` → host `srs.<method>` (needs srs:read / srs:write). */
   srs: new Proxy({}, { get: (_t, name) => (params) => request(`srs.${String(name)}`, params ?? {}) }),
+  /** Pitch contours, comparison, recordings (SPEC §18.5): `alst.audio.contour(source)`, `.compare({native, user})`, `.recordings.list()`. */
+  audio: {
+    contour: (source) => request("audio.contour", { source }),
+    compare: (p) => request("audio.compare", p),
+    duration: (media) => request("audio.duration", { media }),
+    recordings: {
+      list: () => request("audio.recordings.list", {}),
+      delete: (id) => request("audio.recordings.delete", { id }),
+      deleteAll: () => request("audio.recordings.deleteAll", {}),
+      usage: () => request("audio.recordings.usage", {}),
+    },
+  },
+  core: { tokenize: (language, text) => request("core.tokenize", { language, text }) },
+  library: {
+    works: (q) => request("library.works", q ?? {}),
+    parts: (workId) => request("library.parts", { workId }),
+    part: (id) => request("library.part", { id }),
+  },
+  tts: {
+    voices: (language) => request("tts.voices", { language }),
+    speak: (text, opts) => request("tts.speak", { text, ...opts }),
+    stop: () => request("tts.stop", {}),
+  },
+  extensions: { contributions: (point, opts) => request("extensions.contributions", { point, ...opts }) },
   /** URL of a media-store file (`alstmedia:`), for images and audio in a screen. */
   mediaUrl: (hash) => `${mediaBase}/${hash}`,
   ui: {
@@ -64,7 +88,10 @@ export const alst = {
     openScreen: (screenId, payload) => request("ui.openScreen", { screenId, payload }),
     pickFile: (accept) => request("ui.pickFile", { accept }),
     openPart: (partId, start) => request("ui.openPart", { partId, start }),
+    record: (opts) => request("ui.record", opts ?? {}),
   },
+  /** URL of a recording (`alst.audio.recordings.list()` ids) for an `<audio>` element. */
+  recordingUrl: (id) => `${mediaBase}/rec/${id}`,
 };
 
 parent.postMessage({ type: "alst-ready" }, "*");

@@ -14,6 +14,7 @@ pub(crate) fn reload(state: &AppState) -> Res<()> {
     let mut reg = state.registry.write().map_err(err)?;
     *reg = Registry::load(&alst_ext::registry::BUNDLED, Some(&state.ext_root));
     let store = state.store()?;
+    reg.compute_blocked(&store.native_approved().map_err(err)?, &state.data_dir);
     *state.languages.write().map_err(err)? = host::language_defs(&reg, &store).map_err(err)?;
     *state.deinflectors.write().map_err(err)? = host::deinflectors(&reg, &store).map_err(err)?;
     Ok(())
@@ -57,8 +58,12 @@ pub fn inspect_extension(state: State<AppState>, request: Request<'_>) -> Res<Pa
 
 #[tauri::command]
 pub fn install_extension(state: State<AppState>, request: Request<'_>) -> Res<ExtInfo> {
-    let body = crate::raw_body(&request)?;
-    let pkg = install::read_package(&body).map_err(err)?;
+    install_bytes(&state, &crate::raw_body(&request)?)
+}
+
+/// Validate, install and enable a `.alext` the user chose to install (SPEC §6.9.2).
+pub(crate) fn install_bytes(state: &AppState, body: &[u8]) -> Res<ExtInfo> {
+    let pkg = install::read_package(body).map_err(err)?;
     {
         let reg = state.registry()?;
         if let Some(b) = reg.get(&pkg.manifest.id).filter(|e| e.source == Source::Bundled) {
@@ -70,20 +75,104 @@ pub fn install_extension(state: State<AppState>, request: Request<'_>) -> Res<Ex
             }
         }
     }
+    if pkg.manifest.is_native() {
+        state.natives.stop(&pkg.manifest.id);
+    }
     install::install(&state.ext_root, &pkg).map_err(err)?;
     // Installing is the user's explicit approval: enable it, keeping any settings from an earlier install.
     // The package is kept and recorded so paired devices install it too (SPEC §9.6).
-    let (hash, size) = state.media.put_bytes(&body, install::MAX_TOTAL_BYTES).map_err(err)?;
+    let (hash, size) = state.media.put_bytes(body, install::MAX_TOTAL_BYTES).map_err(err)?;
     {
         let mut store = state.store()?;
         store.register_media(&hash, "application/zip", size as i64, Some(&format!("{}.alext", pkg.manifest.id))).map_err(err)?;
         store.put_extension_package(&pkg.manifest.id, &pkg.manifest.version, &hash).map_err(err)?;
         store.set_ext_state(&pkg.manifest.id, Some(true), None, None).map_err(err)?;
+        // The UI showed the native-code warning and asked twice before calling this (SPEC §18.1).
+        if pkg.manifest.is_native() {
+            store.approve_native(&pkg.manifest.id, &pkg.manifest.version).map_err(err)?;
+        }
     }
-    reload(&state)?;
+    reload(state)?;
     let store = state.store()?;
     let states = host::user_states(&store).map_err(err)?;
     Ok(host::ext_info(&pkg.manifest, Source::Installed, states.get(&pkg.manifest.id)))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinView {
+    id: String,
+    name: String,
+    version: String,
+    author: String,
+    size: u64,
+    published: bool,
+    installed_version: Option<String>,
+    /// This device has a library for it.
+    available_here: bool,
+}
+
+/// Native extensions the app can download, and whether they are installed (SPEC §18.6).
+#[tauri::command]
+pub fn native_pins(state: State<AppState>) -> Res<Vec<PinView>> {
+    let reg = state.registry()?;
+    let platform = host::platform();
+    Ok(alst_ext::pins::all()
+        .into_iter()
+        .map(|p| PinView {
+            installed_version: reg.get(&p.id).map(|e| e.manifest.version.clone()),
+            published: p.published(),
+            // The pin knows no manifest; Whisper has libraries for these (the manifest is checked again on install).
+            available_here: platform != "ios",
+            id: p.id,
+            name: p.name,
+            version: p.version,
+            author: p.author,
+            size: p.size,
+        })
+        .collect())
+}
+
+/// Download the pinned package `id` (hash and size checked) and install it. The UI showed the native-code warning first.
+/// Progress arrives as `ext:pin-progress`.
+#[tauri::command]
+pub async fn install_pinned(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Res<ExtInfo> {
+    use tauri::Emitter;
+    let pin = alst_ext::pins::find(&id).ok_or("unknown extension")?;
+    if !pin.published() {
+        return Err(format!("{} has not been published yet; install it from a .alext file instead", pin.name));
+    }
+    let dir = state.data_dir.join("tmp").join("pins");
+    let (app2, pin2) = (app.clone(), pin.clone());
+    let bytes = tauri::async_runtime::spawn_blocking(move || -> Res<Vec<u8>> {
+        let req = alst_ext::files::DownloadReq { url: pin2.url.clone(), name: format!("{}.alext", pin2.id), sha256: Some(pin2.sha256.clone()), size: Some(pin2.size) };
+        let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let info = alst_ext::files::download_with(
+            &|u| alst_ext::pins::check_url(u),
+            &dir,
+            &req,
+            &alst_ext::files::Ureq,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |done, total| {
+                if last.elapsed() >= std::time::Duration::from_millis(150) || Some(done) == total {
+                    last = std::time::Instant::now();
+                    let _ = app2.emit("ext:pin-progress", serde_json::json!({ "id": pin2.id, "done": done, "total": total }));
+                }
+            },
+        )
+        .map_err(err)?;
+        let bytes = std::fs::read(dir.join(&info.name)).map_err(err)?;
+        let _ = std::fs::remove_file(dir.join(&info.name));
+        Ok(bytes)
+    })
+    .await
+    .map_err(err)??;
+    // The hash matched, but still never install a package that is not the one asked for.
+    let got = install::read_package(&bytes).map_err(err)?.manifest.id;
+    if got != pin.id {
+        return Err(format!("the downloaded package is '{got}', not '{}'", pin.id));
+    }
+    install_bytes(&state, &bytes)
 }
 
 #[tauri::command]
@@ -96,12 +185,14 @@ pub fn uninstall_extension(state: State<AppState>, id: String) -> Res<()> {
             Some(_) => {}
         }
     }
+    state.natives.stop(&id);
     install::uninstall(&state.ext_root, &id).map_err(err)?;
     // Keep the row (disabled) so settings survive a reinstall (SPEC §6.9.2).
     {
         let mut store = state.store()?;
         store.set_ext_state(&id, Some(false), None, None).map_err(err)?;
         store.delete_extension_package(&id).map_err(err)?;
+        store.revoke_native(&id).map_err(err)?;
     }
     reload(&state)
 }
@@ -113,7 +204,24 @@ fn known(state: &AppState, id: &str) -> Res<()> {
 #[tauri::command]
 pub fn set_extension_enabled(state: State<AppState>, id: String, enabled: bool) -> Res<()> {
     known(&state, &id)?;
+    if !enabled {
+        state.natives.stop(&id);
+    }
     state.store()?.set_ext_state(&id, Some(enabled), None, None).map_err(err)?;
+    reload(&state)
+}
+
+/// The user confirmed a native extension's warning on this device (a package that arrived by sync), or chose to
+/// try again after it crashed the app (SPEC §18.1).
+#[tauri::command]
+pub fn allow_native_extension(state: State<AppState>, id: String) -> Res<()> {
+    let version = state.registry()?.get(&id).map(|e| e.manifest.version.clone()).ok_or_else(|| format!("no extension '{id}'"))?;
+    alst_ext::native::Natives::clear_crash(&state.data_dir, &id);
+    {
+        let mut store = state.store()?;
+        store.approve_native(&id, &version).map_err(err)?;
+        store.set_ext_state(&id, Some(true), None, None).map_err(err)?;
+    }
     reload(&state)
 }
 
@@ -148,6 +256,12 @@ pub fn set_decorator_order(state: State<AppState>, language: String, ids: Vec<St
 /// came from; permissions are checked here (SPEC §6.9.4).
 #[tauri::command]
 pub async fn ext_call(app: tauri::AppHandle, state: State<'_, AppState>, ext_id: String, method: String, params: Value) -> Res<Value> {
+    if crate::native::is_native_method(&method) {
+        return crate::native::handle(app, ext_id, method, params).await;
+    }
+    if crate::audio::is_audio_method(&method) {
+        return crate::audio::handle(app, ext_id, method, params).await;
+    }
     if host::is_net_call(&method) {
         let manifest = {
             let reg = state.registry()?;
@@ -159,15 +273,21 @@ pub async fn ext_call(app: tauri::AppHandle, state: State<'_, AppState>, ext_id:
             .map_err(err)?
             .map_err(err);
     }
+    host_call(&app, &state, &ext_id, &method, &params)
+}
+
+/// The synchronous part of a host-API call, shared by workers (`ext_call`) and native libraries (`alst_ext::native::Bridge`).
+pub(crate) fn host_call(app: &tauri::AppHandle, state: &AppState, ext_id: &str, method: &str, params: &Value) -> Res<Value> {
     let reg = state.registry()?;
     let languages = state.languages.read().map_err(err)?;
     let mut store = state.store()?;
     let scratch = state.data_dir.join("tmp");
     let export_dir = app.path().download_dir().unwrap_or_else(|_| state.data_dir.join("exports"));
     let srs = alst_ext::srs_api::SrsEnv { media: &state.media, scratch: &scratch, export_dir: &export_dir };
-    let result = host::call(&mut host::HostCtx { registry: &reg, store: &mut store, languages: &languages, srs: Some(srs) }, &ext_id, &method, &params)
+    let recordings = state.data_dir.join("recordings");
+    let result = host::call(&mut host::HostCtx { registry: &reg, store: &mut store, languages: &languages, srs: Some(srs), recordings: Some(&recordings) }, ext_id, method, params)
         .map_err(err);
-    state.forward_events(&app, &store);
+    state.forward_events(app, &store);
     result
 }
 
@@ -176,7 +296,7 @@ pub async fn ext_call(app: tauri::AppHandle, state: State<'_, AppState>, ext_id:
 /// CSP for extension documents (panels). They can't reach the network, the app, or each other.
 const PANEL_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' alstext: http://alstext.localhost; \
 style-src 'unsafe-inline' alstext: http://alstext.localhost; img-src data: alstext: http://alstext.localhost alstmedia: http://alstmedia.localhost; \
-media-src alstmedia: http://alstmedia.localhost; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+media-src alstmedia: http://alstmedia.localhost alstext: http://alstext.localhost; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
 fn respond(status: StatusCode, mime: &str, body: Vec<u8>, html: bool) -> Response<Vec<u8>> {
     let mut b = Response::builder()

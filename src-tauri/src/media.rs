@@ -43,12 +43,35 @@ pub async fn import_media_file(state: State<'_, AppState>, request: Request<'_>)
         let mime = core_media::mime_for(&name, &hint).ok_or("that file is not audio or video")?;
         let (hash, size) = state.media.finish(&upload).map_err(err)?;
         let media = StoredMedia { hash, size, mime, name: Some(name.clone()) };
+        if sub_bytes.is_empty() {
+            // No subtitles: one audio-only part to transcribe later (SPEC §18.3).
+            return sources::import_media_audio_only(&state.env(&lang), &media, &title, None, &Origin::default()).map_err(err);
+        }
         sources::import_media_with_cues(&state.env(&lang), &media, &sub_name, &sub_bytes, &title, None, &Origin::default()).map_err(err)
     })();
     if result.is_err() {
         state.media.abort(&upload);
     }
     result
+}
+
+// ---- recordings (SPEC §18.4) -----------------------------------------------------------------
+
+/// Store what `alst.ui.record` captured. Body: the WAV file. Headers: `x-ext` (the extension that asked, set by the UI host),
+/// `x-source` (JSON describing what was being practised, may be empty). Needs the extension's `microphone` permission.
+#[tauri::command]
+pub fn recording_save(state: State<AppState>, request: Request<'_>) -> Res<serde_json::Value> {
+    let ext = header(&request, "x-ext")?;
+    let source: serde_json::Value = header(&request, "x-source").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!({}));
+    let wav = raw_body(&request)?;
+    let manifest = {
+        let reg = state.registry()?;
+        let store = state.store()?;
+        alst_ext::host::manifest_for_call(&reg, &store, &ext).map_err(err)?
+    };
+    let dir = state.data_dir.join("recordings");
+    let mut store = state.store()?;
+    alst_ext::recordings::save(&mut store, &dir, &manifest, &wav, &source).map_err(err)
 }
 
 // ---- podcasts --------------------------------------------------------------------------------
@@ -173,6 +196,40 @@ fn plan(range_header: Option<&str>, total: u64) -> Option<Slice> {
     Some(Slice { start, end, partial: range.is_some() || end != total - 1 })
 }
 
+/// The extension a request comes from, read from its `Referer` (`alstext://<id>/…` or `http://alstext.localhost/<id>/…`).
+fn referer_ext(request: &HttpRequest<Vec<u8>>) -> Option<String> {
+    let r = request.headers().get("referer")?.to_str().ok()?;
+    let rest = r.strip_prefix("alstext://").or_else(|| r.strip_prefix("http://alstext.localhost/"))?;
+    Some(rest.split(['/', '?', '#']).next()?.to_string())
+}
+
+/// `alstmedia://localhost/rec/<id>`: a recording (SPEC §18.4), played only by the extension that made it. Ids are
+/// unguessable UUIDs, and a request that says which extension it comes from must name the owner.
+fn serve_recording(state: &AppState, request: &HttpRequest<Vec<u8>>, id: &str) -> Response<Vec<u8>> {
+    let owner = state.store.lock().ok().and_then(|s| {
+        s.local_conn().query_row("SELECT extension_id FROM local_recordings WHERE id = ?1", [id], |r| r.get::<_, String>(0)).ok()
+    });
+    let Some(owner) = owner else { return plain(StatusCode::NOT_FOUND, "unknown recording") };
+    if referer_ext(request).is_some_and(|e| e != owner) {
+        return plain(StatusCode::FORBIDDEN, "not your recording");
+    }
+    let Ok(path) = alst_ext::audio_api::recording_path(&state.data_dir.join("recordings"), &owner, id) else {
+        return plain(StatusCode::BAD_REQUEST, "bad recording id");
+    };
+    let Ok(bytes) = std::fs::read(&path) else { return plain(StatusCode::NOT_FOUND, "recording file is missing") };
+    let total = bytes.len() as u64;
+    let header = request.headers().get("range").and_then(|v| v.to_str().ok());
+    let Some(slice) = plan(header, total) else {
+        return respond(StatusCode::RANGE_NOT_SATISFIABLE, "audio/wav", vec![], &[("Content-Range", format!("bytes */{total}"))]);
+    };
+    let part = bytes[slice.start as usize..=slice.end as usize].to_vec();
+    let mut extra = vec![("Content-Length", part.len().to_string())];
+    if slice.partial {
+        extra.push(("Content-Range", format!("bytes {}-{}/{total}", slice.start, slice.end)));
+    }
+    respond(if slice.partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK }, "audio/wav", part, &extra)
+}
+
 /// `alstmedia://localhost/<hash>` on macOS/Linux, `http://alstmedia.localhost/<hash>` on Windows/Android.
 pub fn serve(ctx: UriSchemeContext<'_, Wry>, request: HttpRequest<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() == tauri::http::Method::OPTIONS {
@@ -181,6 +238,9 @@ pub fn serve(ctx: UriSchemeContext<'_, Wry>, request: HttpRequest<Vec<u8>>) -> R
     let Some(state) = ctx.app_handle().try_state::<AppState>() else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, "starting");
     };
+    if let Some(id) = request.uri().path().strip_prefix("/rec/") {
+        return serve_recording(&state, &request, id);
+    }
     let hash = request.uri().path().rsplit('/').next().unwrap_or("").to_string();
     if !core_media::is_hash(&hash) {
         return plain(StatusCode::BAD_REQUEST, "bad media id");

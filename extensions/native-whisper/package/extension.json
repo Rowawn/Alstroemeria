@@ -1,0 +1,53 @@
+{
+  "id": "native.whisper",
+  "name": "Whisper (speech to text)",
+  "version": "1.0.0",
+  "kind": "addon",
+  "license": "MIT",
+  "description": "Writes the text of audio and video you have no subtitles for, on this device, with OpenAI's Whisper models (through whisper.cpp). Native code: it runs outside the sandbox.",
+  "author": "Alstroemeria contributors",
+  "apiVersion": "^1.0",
+  "targets": [
+    "*"
+  ],
+  "platforms": [
+    "macos",
+    "windows",
+    "linux",
+    "android"
+  ],
+  "permissions": [
+    "media:read",
+    "library:read",
+    "net:huggingface.co"
+  ],
+  "runtime": {
+    "type": "native",
+    "entry": "main.js",
+    "libraries": {
+      "macos-universal": "lib/macos/libwhisper_ext.dylib",
+      "windows-x86_64": "lib/windows/whisper_ext.dll",
+      "linux-x86_64": "lib/linux/libwhisper_ext.so",
+      "android-arm64": "lib/android-arm64/libwhisper_ext.so"
+    }
+  },
+  "contributes": {
+    "transcribers": [
+      {
+        "id": "whisper",
+        "title": "Whisper",
+        "languages": [
+          "*"
+        ]
+      }
+    ],
+    "screens": [
+      {
+        "id": "models",
+        "title": "Whisper",
+        "icon": "mic",
+        "entry": "screen.html"
+      }
+    ]
+  }
+}

@@ -45,7 +45,7 @@ function fakeWorkerFactory(handlers: Record<string, Handler>, created: string[])
 const info = (id: string, extra: Partial<ExtInfo> = {}): ExtInfo => ({
   id, name: id.toUpperCase(), version: "1.0.0", kind: "addon", description: null, author: null, license: "MIT", source: "installed",
   runtime: "js", entry: "main.js", targets: ["*"], language: null, provides: [], requires: [], optional: [], permissions: [], platforms: null,
-  contributes: { decorators: [], panels: [], commands: [], lookupProviders: [], screens: [], termActions: [] }, unsupported: [], enabled: true, languages: [], settings: {}, ...extra,
+  contributes: { decorators: [], panels: [], commands: [], lookupProviders: [], screens: [], termActions: [] }, unsupported: [], enabled: true, languages: [], settings: {}, native: false, blocked: null, ...extra,
 });
 
 const view = (active: ExtInfo[], extra: Partial<ResolvedView> = {}): ResolvedView => ({
@@ -311,6 +311,143 @@ describe("ExtensionHost", () => {
       await host.runTermAction(m, "es", "mine-action", args);
       expect(got).toEqual({ language: "es", id: "mine", args });
       await expect(host.runTermAction(m, "es", "nope", args)).rejects.toThrow(/no term action/);
+    });
+  });
+
+  describe("native extensions (SPEC §18.1)", () => {
+    const nat = () => info("nat", { runtime: "native", native: true });
+
+    it("native.call and files.* go to the host tagged with the worker's own id", async () => {
+      await host.serveApi(nat(), "alst.native.call", { method: "echo", input: { a: 1 }, job: 3 });
+      await host.serveApi(nat(), "alst.files.download", { url: "https://x.org/m", name: "m.bin", job: 4 });
+      expect(calls).toEqual([
+        ["nat", "native.call", { method: "echo", input: { a: 1 }, job: 3 }],
+        ["nat", "files.download", { url: "https://x.org/m", name: "m.bin", job: 4 }],
+      ]);
+    });
+
+    it("progress is delivered to the worker that started the job, and only to it", async () => {
+      const got: Record<string, unknown[]> = { nat: [], other: [] };
+      handlers.nat = (m, p) => (m === "progress" ? void got.nat.push(p) : null);
+      handlers.other = (m, p) => (m === "progress" ? void got.other.push(p) : null);
+      await host.warm("es", view([nat(), info("other")])); // only js/wasm/native workers are started
+      host.deliverProgress("nat", 7, 0.5, "half");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(got.nat).toEqual([{ job: 7, fraction: 0.5, message: "half" }]);
+      expect(got.other).toEqual([]);
+    });
+
+    it("an unknown extension's progress is ignored", () => {
+      expect(() => host.deliverProgress("nobody", 1, 0, "")).not.toThrow();
+    });
+  });
+
+  describe("transcribe hook (SPEC §18.3)", () => {
+    const tr = () => info("whisper", { runtime: "native", native: true, contributes: { decorators: [], panels: [], commands: [], lookupProviders: [], screens: [], termActions: [], transcribers: [{ id: "w", title: "W", languages: ["es"] }] } });
+
+    it("calls the worker without a timeout and cleans the cues", async () => {
+      let got: any;
+      handlers.whisper = (m, p) => {
+        if (m !== "transcribe") return null;
+        got = p;
+        return { cues: [{ start: 100.4, end: 900, text: "hola" }, { start: "x", end: 1, text: "bad" }, { start: 1000, end: 2000, text: 5 }], engine: "whisper-small" };
+      };
+      const out = await host.transcribe(tr(), "es", { job: 3, mediaHash: "ab", language: "es" });
+      expect(got).toEqual({ job: 3, mediaHash: "ab", language: "es" });
+      expect(out).toEqual({ cues: [{ start: 100, end: 900, text: "hola" }], engine: "whisper-small" });
+    });
+
+    it("a failed or cancelled transcription rejects but does not mark the extension errored", async () => {
+      handlers.whisper = (m) => {
+        if (m === "transcribe") throw new Error("cancelled");
+        return null;
+      };
+      await expect(host.transcribe(tr(), "es", { job: 1, mediaHash: "ab", language: "es" })).rejects.toThrow("cancelled");
+      expect(host.status("whisper")).toBe("ready");
+    });
+
+    it("a result without cues is refused; progress calls reach the UI bridge", async () => {
+      const seen: unknown[][] = [];
+      host = new ExtensionHost({
+        createWorker: (id) => factory.create(id),
+        entryUrl: () => "",
+        extCall: async () => null,
+        ui: { toast: () => {}, openPanel: () => {}, openTerm: () => {}, copyText: () => {}, readerCurrent: () => null, openScreen: () => {}, openPart: () => {}, pickFile: async () => null, progress: (...a) => void seen.push(a) },
+        now: () => 1,
+      });
+      handlers.whisper = async (m, _p, callHost) => {
+        if (m === "transcribe") {
+          await callHost("alst.progress", { job: 9, fraction: 1.7, message: "x".repeat(500) });
+          return { nope: true };
+        }
+        return null;
+      };
+      await expect(host.transcribe(tr(), "es", { job: 9, mediaHash: "ab", language: "es" })).rejects.toThrow(/no cues/);
+      expect(seen).toEqual([["whisper", 9, 1, "x".repeat(200)]]);
+    });
+  });
+
+  describe("practice host additions (SPEC §18.2, §18.4)", () => {
+    const withUi = (ui: Partial<UiBridge>, extCall?: HostDeps["extCall"]) =>
+      new ExtensionHost({
+        createWorker: (id) => factory.create(id),
+        entryUrl: (id, path) => `alstext://${id}/${path}`,
+        extCall: extCall ?? (async () => null),
+        ui: { toast: () => {}, openPanel: () => {}, openTerm: () => {}, copyText: () => {}, readerCurrent: () => null, openScreen: () => {}, openPart: () => {}, pickFile: async () => null, ...ui },
+        now: () => 1,
+      });
+    const perm = (id: string) => ({ id, text: id, warning: id === "microphone" });
+
+    it("ui.record needs the microphone permission and passes the extension's own id and a clamped length", async () => {
+      const seen: unknown[][] = [];
+      const h = withUi({ record: async (...a) => (seen.push(a), { recordingId: "r1", durationMs: 1200 }) });
+      expect(() => h.serveApi(info("nomic"), "alst.ui.record", {})).toThrow(/needs the microphone permission/);
+      const mic = info("mic", { permissions: [perm("microphone")] });
+      expect(await h.serveApi(mic, "alst.ui.record", { maxMs: 999_999, source: { cue: 1 } })).toEqual({ recordingId: "r1", durationMs: 1200 });
+      await h.serveApi(mic, "alst.ui.record", { maxMs: 10 });
+      expect(seen).toEqual([["mic", "MIC", 60_000, { cue: 1 }], ["mic", "MIC", 500, {}]]);
+    });
+
+    it("a failed recording rejects with the reason; without a bridge it is unsupported", async () => {
+      const mic = info("mic", { permissions: [perm("microphone")] });
+      const h = withUi({ record: async () => Promise.reject(new Error("another recording is already in progress")) });
+      await expect(h.serveApi(mic, "alst.ui.record", {})).rejects.toThrow(/already in progress/);
+      expect(() => withUi({}).serveApi(mic, "alst.ui.record", {})).toThrow(/not available/);
+    });
+
+    it("tts goes through the bridge: voices, speak with a clamped text, stop; a missing voice is a no_voice error", async () => {
+      const spoken: unknown[][] = [];
+      let stopped = 0;
+      const h = withUi({
+        tts: {
+          voices: async (l) => (l === "es" ? [{ name: "Monica", language: "es-ES", local: true }] : []),
+          speak: async (t, l, r) => (l === "tlh" ? Promise.reject(new Error("no voice for tlh")) : void spoken.push([t, l, r])),
+          stop: () => void stopped++,
+        },
+      });
+      expect(await h.serveApi(info("a"), "alst.tts.voices", { language: "es" })).toHaveLength(1);
+      await h.serveApi(info("a"), "alst.tts.speak", { text: "x".repeat(5000), language: "es", rate: 0.75 });
+      expect((spoken[0][0] as string).length).toBe(1000);
+      expect(spoken[0].slice(1)).toEqual(["es", 0.75]);
+      await expect(h.serveApi(info("a"), "alst.tts.speak", { text: "q", language: "tlh" })).rejects.toMatchObject({ code: "no_voice" });
+      expect(() => withUi({}).serveApi(info("a"), "alst.tts.speak", { text: "q", language: "es" })).toThrow(/not available/);
+      await h.serveApi(info("a"), "alst.tts.stop", {});
+      expect(stopped).toBe(1);
+      expect(await withUi({}).serveApi(info("a"), "alst.tts.voices", { language: "es" })).toEqual([]);
+    });
+
+    it("contributions get the URL their files are served from", async () => {
+      const h = withUi({}, async (id, method, params) => (method === "extensions.contributions" ? [{ extensionId: "lang.es", item: { id: "rr", file: "pairs.json" }, params }] : null));
+      const out = (await h.serveApi(info("mod"), "alst.extensions.contributions", { point: "minimalPairs", language: "es" })) as { baseUrl: string }[];
+      expect(out[0].baseUrl).toBe("alstext://lang.es/");
+    });
+
+    it("library, audio and recordings calls are forwarded with the caller's id (the core checks the permissions)", async () => {
+      for (const m of ["library.works", "library.part", "audio.contour", "audio.compare", "audio.recordings.list", "audio.recordings.deleteAll"]) {
+        await host.serveApi(info("mod"), `alst.${m}`, { x: 1 });
+      }
+      expect(calls.map((c) => c[1])).toEqual(["library.works", "library.part", "audio.contour", "audio.compare", "audio.recordings.list", "audio.recordings.deleteAll"]);
+      expect(calls.every((c) => c[0] === "mod")).toBe(true);
     });
   });
 });

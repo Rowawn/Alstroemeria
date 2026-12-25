@@ -65,6 +65,33 @@ impl Env<'_> {
             .collect()
     }
 
+    /// Write a transcript made by an extension for the work's audio file (SPEC §18.3): cues are cleaned, cut into parts of
+    /// about 5000 characters at cue boundaries and replace the work's parts for that file. Returns the new part ids.
+    pub fn set_transcript(&self, work_id: &str, media_hash: &str, cues_in: &[cues::Cue]) -> Result<Vec<String>> {
+        self.check_lang()?;
+        let mut clean: Vec<cues::Cue> = cues_in
+            .iter()
+            .filter_map(|c| {
+                let text = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!text.is_empty() && c.start >= 0).then(|| cues::Cue { start: c.start, end: c.end.max(c.start), text })
+            })
+            .collect();
+        clean.sort_by_key(|c| (c.start, c.end));
+        if clean.is_empty() {
+            return Err(fail("the transcript has no text"));
+        }
+        let parts: Vec<alst_core::TranscriptPart> = cues::into_parts(&clean, 5000)
+            .into_iter()
+            .map(|p| alst_core::TranscriptPart {
+                word_count: self.lang.count_words(&p.text) as i64,
+                title: p.title,
+                text: p.text,
+                timing: serde_json::to_string(&p.timing).expect("timing serialises"),
+            })
+            .collect();
+        Ok(self.store()?.set_transcript(work_id, media_hash, &parts)?)
+    }
+
     fn create(&self, new: NewWork, origin: &Origin) -> Result<Work> {
         let mut new = new;
         if let Some(t) = origin.title.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -110,10 +137,12 @@ pub fn import_podcast_episode(env: &Env, feed_url: &str, guid: &str, origin: &Or
     env.check_lang()?;
     let feed = rss::fetch_feed(feed_url)?;
     let ep = feed.episodes.iter().find(|e| e.guid == guid).cloned().ok_or_else(|| fail("episode not found in the feed"))?;
-    let t = ep.best_transcript().ok_or_else(|| fail("this episode has no transcript in the feed"))?.clone();
     let audio = ep.audio_url.clone().ok_or_else(|| fail("this episode has no audio file"))?;
-    let bytes = rss::fetch_bytes(&t.url, MAX_TEXT_BYTES, Duration::from_secs(60))?;
-    let parts: Vec<MediaPart> = rss::transcript_parts(&t, &bytes)?;
+    // Without a transcript in the feed the episode is imported as audio only, ready to transcribe (SPEC §18.3).
+    let parts: Vec<MediaPart> = match ep.best_transcript().cloned() {
+        Some(t) => rss::transcript_parts(&t, &rss::fetch_bytes(&t.url, MAX_TEXT_BYTES, Duration::from_secs(60))?)?,
+        None => vec![audio_only_part()],
+    };
     let reader = rss::open(&audio, Duration::from_secs(60 * 60))?;
     let (hash, size) = env.media.put_reader(reader, MAX_MEDIA_BYTES)?;
     let clean = audio.split(['?', '#']).next().unwrap_or("");
@@ -160,6 +189,21 @@ pub fn import_media_with_cues(env: &Env, media: &StoredMedia, cue_name: &str, cu
     let title = if title.trim().is_empty() && file.title.is_none() { name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_string() } else { title.to_string() };
     env.register_media(media)?;
     env.store_media(import_media::from_cue_file(&title, kind, file, source_url), Some(&media.hash), origin)
+}
+
+/// The single part of a work that has audio but no text yet: no text, no times, only the media file.
+pub fn audio_only_part() -> MediaPart {
+    MediaPart { title: None, text: String::new(), timing: None }
+}
+
+/// A media file with no transcript and no subtitles: one part per file, to be transcribed by an extension (SPEC §18.3).
+pub fn import_media_audio_only(env: &Env, media: &StoredMedia, title: &str, source_url: Option<String>, origin: &Origin) -> Result<Work> {
+    env.check_lang()?;
+    let kind = if media.mime.starts_with("video/") { "video" } else { "audio" };
+    let name = media.name.clone().unwrap_or_default();
+    let title = if title.trim().is_empty() { name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_string() } else { title.trim().to_string() };
+    env.register_media(media)?;
+    env.store_media(MediaWork { title, kind, author: None, source_url, parts: vec![audio_only_part()] }, Some(&media.hash), origin)
 }
 
 /// A media file with a transcript that has no times (plain text): the player plus plain text.
@@ -229,7 +273,14 @@ pub fn import_direct(env: &Env, url: &str, transcript_url: Option<&str>, origin:
     let ext = extension(url);
     let get = |u: &str, max: u64, secs: u64| rss::fetch_bytes(u, max, Duration::from_secs(secs));
     if is_media_ext(&ext) {
-        let t = transcript_url.ok_or_else(|| fail("an audio or video file needs a transcript URL"))?;
+        let Some(t) = transcript_url else {
+            let reader = rss::open(url, Duration::from_secs(60 * 60))?;
+            let (hash, size) = env.media.put_reader(reader, MAX_MEDIA_BYTES)?;
+            let clean = url.split(['?', '#']).next().unwrap_or("");
+            let mime = core_media::mime_for(clean, "").unwrap_or_else(|| "audio/mpeg".into());
+            let media = StoredMedia { hash, size, mime, name: clean.rsplit('/').next().map(String::from) };
+            return import_media_audio_only(env, &media, "", Some(url.into()), origin);
+        };
         let tbytes = get(t, MAX_TEXT_BYTES, 60)?;
         let reader = rss::open(url, Duration::from_secs(60 * 60))?;
         let (hash, size) = env.media.put_reader(reader, MAX_MEDIA_BYTES)?;

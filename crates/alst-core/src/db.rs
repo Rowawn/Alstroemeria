@@ -13,6 +13,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_sync.sql")),
     (6, include_str!("../migrations/0006_packs.sql")),
     (7, include_str!("../migrations/0007_srs.sql")),
+    (8, include_str!("../migrations/0008_practice.sql")),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -57,7 +58,7 @@ mod tests {
             "works", "parts", "concepts", "terms", "term_parents", "media", "extension_state",
             "ext_data", "settings", "events", "_changes", "local_settings", "local_peers",
             "local_dict_dicts", "local_dict_entries", "local_dict_meta", "local_token_cache", "local_sync_clock",
-            "local_sync_pending", "dictionaries", "extension_packages", "packs", "deck_configs", "decks", "note_types", "notes", "cards", "note_media", "local_example_pool",
+            "local_sync_pending", "dictionaries", "extension_packages", "packs", "deck_configs", "decks", "note_types", "notes", "cards", "note_media", "local_example_pool", "local_native_approvals", "local_recordings",
         ] {
             let n: i64 = conn
                 .query_row("SELECT count(*) FROM sqlite_master WHERE name = ?1", [t], |r| r.get(0))

@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; }
+body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg, canvas); color: var(--fg, canvastext); }
+main { max-width: 42rem; margin: 0 auto; padding: 0.8rem 1rem 2rem; }
+h2 { margin: 0.2rem 0 0.6rem; }
+.muted { opacity: 0.7; font-size: 0.9rem; }
+.error { color: #b3261e; }
+.model { display: flex; align-items: center; gap: 0.6rem; border: 1px solid var(--border, #8884); border-radius: 8px; padding: 0.5rem 0.7rem; margin: 0.4rem 0; flex-wrap: wrap; }
+.model .name { font-weight: 600; min-width: 4.5rem; }
+.grow { flex: 1; }
+button { font: inherit; padding: 0.4rem 0.8rem; min-height: 2.4rem; border-radius: 8px; border: 1px solid var(--border, #8886); background: transparent; color: inherit; cursor: pointer; }
+button.primary { background: var(--accent, #3b6fd4); color: #fff; border-color: transparent; }
+progress { width: 100%; }
+label.row { display: flex; align-items: center; gap: 0.5rem; margin: 0.4rem 0; }
+input[type=number], select { font: inherit; padding: 0.3rem; }

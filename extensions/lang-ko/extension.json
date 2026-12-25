@@ -8,6 +8,7 @@
   "apiVersion": "^1.0",
   "runtime": { "type": "declarative" },
   "provides": ["ko.tokenize", "ko.lemma", "ko.pos", "ko.morphemes"],
+  "contributes": { "minimalPairs": [{ "id": "ko-pairs", "title": "Korean minimal pairs", "file": "minimal-pairs.json" }] },
   "declarative": {
     "tokenizer": { "engine": "lindera-ko-dic" },
     "termKey": "lemma",

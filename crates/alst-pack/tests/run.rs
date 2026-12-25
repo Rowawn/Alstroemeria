@@ -232,3 +232,56 @@ fn seeding_is_optional() {
     assert!(r.vocab.is_none());
     assert!(ctx.store.lock().unwrap().find_term("es", "bujía").unwrap().is_none());
 }
+
+#[test]
+fn a_media_file_without_subtitles_imports_as_one_audio_only_part() {
+    use alst_pack::sources::{Origin, StoredMedia, import_media_audio_only};
+    let c = Ctx::new();
+    let (hash, size) = c.media.put_bytes(b"not really audio but stored", 1 << 20).unwrap();
+    let media = StoredMedia { hash: hash.clone(), size, mime: "audio/mpeg".into(), name: Some("episodio-uno.mp3".into()) };
+    let w = import_media_audio_only(&c.env(), &media, "", None, &Origin::default()).unwrap();
+    assert_eq!((w.title.as_str(), w.kind.as_str(), w.part_count), ("episodio-uno", "audio", 1));
+    let store = c.store.lock().unwrap();
+    let part = store.get_part(&store.list_parts(&w.id).unwrap()[0].id).unwrap();
+    assert_eq!((part.text.as_str(), part.media_hash.as_deref(), part.timing.as_deref()), ("", Some(hash.as_str()), None));
+    assert!(store.media_info(&hash).unwrap().is_some());
+    let video = StoredMedia { hash, size, mime: "video/mp4".into(), name: None };
+    drop(store);
+    let v = import_media_audio_only(&c.env(), &video, "Mi vídeo", None, &Origin::default()).unwrap();
+    assert_eq!((v.title.as_str(), v.kind.as_str()), ("Mi vídeo", "video"));
+}
+
+#[test]
+fn a_transcript_replaces_the_audio_only_part_with_timed_parts() {
+    use alst_pack::sources::{Origin, StoredMedia, import_media_audio_only};
+    use alst_text::cues::Cue;
+    let c = Ctx::new();
+    let (hash, size) = c.media.put_bytes(b"audio bytes", 1 << 20).unwrap();
+    let media = StoredMedia { hash: hash.clone(), size, mime: "audio/mpeg".into(), name: Some("e.mp3".into()) };
+    let w = import_media_audio_only(&c.env(), &media, "", None, &Origin::default()).unwrap();
+    // Out of order, an empty cue and a multi-line one: cleaned, sorted and timed.
+    let cues = vec![
+        Cue { start: 3000, end: 4000, text: "  segundo\n  cue ".into() },
+        Cue { start: 0, end: 2500, text: "Hola, ¿qué tal?".into() },
+        Cue { start: 2600, end: 2700, text: "   ".into() },
+    ];
+    let ids = c.env().set_transcript(&w.id, &hash, &cues).unwrap();
+    assert_eq!(ids.len(), 1);
+    let store = c.store.lock().unwrap();
+    let part = store.get_part(&ids[0]).unwrap();
+    assert_eq!(part.text, "Hola, ¿qué tal?\nsegundo cue");
+    assert_eq!(part.media_hash.as_deref(), Some(hash.as_str()));
+    let timing: alst_text::cues::Timing = serde_json::from_str(part.timing.as_deref().unwrap()).unwrap();
+    assert_eq!(timing.cues.len(), 2);
+    assert_eq!((timing.cues[1].start, timing.cues[1].a), (3000, "Hola, ¿qué tal?\n".encode_utf16().count()));
+    assert_eq!(part.word_count, 5);
+    assert_eq!(store.list_parts(&w.id).unwrap().len(), 1, "the audio-only part is gone");
+    drop(store);
+    assert!(c.env().set_transcript(&w.id, &hash, &[]).is_err());
+    // Long transcripts split into several parts of about 5000 characters.
+    let many: Vec<Cue> = (0..400).map(|i| Cue { start: i * 1000, end: i * 1000 + 900, text: format!("Esta es la frase número {i} de la prueba larga.") }).collect();
+    let ids = c.env().set_transcript(&w.id, &hash, &many).unwrap();
+    assert!(ids.len() >= 3);
+    let live = c.store.lock().unwrap().list_parts(&w.id).unwrap().len();
+    assert_eq!(live, ids.len());
+}

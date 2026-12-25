@@ -8,6 +8,7 @@
   "apiVersion": "^1.0",
   "runtime": { "type": "declarative" },
   "provides": ["es.tokenize"],
+  "contributes": { "minimalPairs": [{ "id": "es-pairs", "title": "Spanish minimal pairs", "file": "minimal-pairs.json" }] },
   "declarative": {
     "tokenizer": { "engine": "regex", "wordChars": "a-zA-ZÀ-ÖØ-öø-ÿ'’-" },
     "sentenceEnd": ".!?…",

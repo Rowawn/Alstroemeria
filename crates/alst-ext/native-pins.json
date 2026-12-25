@@ -1,0 +1,11 @@
+[
+  {
+    "id": "native.whisper",
+    "name": "Whisper (speech to text)",
+    "version": "1.0.0",
+    "author": "Alstroemeria contributors",
+    "url": "https://github.com/Rowawn/Alstroemeria/releases/download/ext-native-whisper-1.0.0/native.whisper-1.0.0.alext",
+    "sha256": "",
+    "size": 0
+  }
+]

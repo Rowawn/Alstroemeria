@@ -1,0 +1,24 @@
+{
+  "id": "module.practice",
+  "name": "Practice",
+  "version": "1.0.0",
+  "kind": "module",
+  "license": "MIT",
+  "description": "Shadowing with pitch and rhythm feedback, dictation and minimal-pair drills, on the audio you already read.",
+  "author": "Alstroemeria contributors",
+  "apiVersion": "^1.0",
+  "targets": ["*"],
+  "permissions": ["library:read", "media:read", "microphone", "events:read"],
+  "runtime": { "type": "js", "entry": "main.js" },
+  "contributes": {
+    "screens": [{ "id": "practice", "title": "Practice", "icon": "mic", "entry": "screen.html" }],
+    "commands": [
+      { "id": "shadow-cue", "title": "Shadow" },
+      { "id": "dictation-cue", "title": "Dictation" }
+    ],
+    "cueActions": [
+      { "id": "shadow", "title": "Shadow", "command": "shadow-cue" },
+      { "id": "dictation", "title": "Dictation", "command": "dictation-cue" }
+    ]
+  }
+}

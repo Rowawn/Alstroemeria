@@ -1,0 +1,343 @@
+{
+ "sets": [
+  {
+   "id": "r-rr",
+   "title": "r / rr",
+   "description": "A single tap (r) against the trill (rr) between vowels.",
+   "items": [
+    {
+     "a": "pero",
+     "b": "perro",
+     "glossA": "but",
+     "glossB": "dog"
+    },
+    {
+     "a": "caro",
+     "b": "carro",
+     "glossA": "expensive",
+     "glossB": "car"
+    },
+    {
+     "a": "coro",
+     "b": "corro",
+     "glossA": "choir",
+     "glossB": "I run"
+    },
+    {
+     "a": "cero",
+     "b": "cerro",
+     "glossA": "zero",
+     "glossB": "hill"
+    },
+    {
+     "a": "para",
+     "b": "parra",
+     "glossA": "for",
+     "glossB": "grapevine"
+    },
+    {
+     "a": "ahora",
+     "b": "ahorra",
+     "glossA": "now",
+     "glossB": "he/she saves"
+    },
+    {
+     "a": "careta",
+     "b": "carreta",
+     "glossA": "mask",
+     "glossB": "cart"
+    },
+    {
+     "a": "pera",
+     "b": "perra",
+     "glossA": "pear",
+     "glossB": "female dog"
+    },
+    {
+     "a": "enterar",
+     "b": "enterrar",
+     "glossA": "to inform",
+     "glossB": "to bury"
+    },
+    {
+     "a": "coral",
+     "b": "corral",
+     "glossA": "coral",
+     "glossB": "pen, corral"
+    },
+    {
+     "a": "moro",
+     "b": "morro",
+     "glossA": "Moor",
+     "glossB": "snout; hill"
+    },
+    {
+     "a": "foro",
+     "b": "forro",
+     "glossA": "forum",
+     "glossB": "lining"
+    },
+    {
+     "a": "ere",
+     "b": "erre",
+     "glossA": "name of the letter r",
+     "glossB": "name of the letter rr"
+    },
+    {
+     "a": "perita",
+     "b": "perrita",
+     "glossA": "little pear",
+     "glossB": "little dog"
+    },
+    {
+     "a": "carita",
+     "b": "carrita",
+     "glossA": "little face",
+     "glossB": "little cart"
+    },
+    {
+     "a": "mira",
+     "b": "mirra",
+     "glossA": "look",
+     "glossB": "myrrh"
+    }
+   ]
+  },
+  {
+   "id": "stress",
+   "title": "Stress",
+   "description": "Where the stress falls: papa / papá, término / termino / terminó.",
+   "items": [
+    {
+     "a": "papa",
+     "b": "papá",
+     "glossA": "potato",
+     "glossB": "dad"
+    },
+    {
+     "a": "mama",
+     "b": "mamá",
+     "glossA": "breast; (it) sucks",
+     "glossB": "mum"
+    },
+    {
+     "a": "bebe",
+     "b": "bebé",
+     "glossA": "(he/she) drinks",
+     "glossB": "baby"
+    },
+    {
+     "a": "esta",
+     "b": "está",
+     "glossA": "this",
+     "glossB": "(he/she) is"
+    },
+    {
+     "a": "canto",
+     "b": "cantó",
+     "glossA": "I sing",
+     "glossB": "he/she sang"
+    },
+    {
+     "a": "hablo",
+     "b": "habló",
+     "glossA": "I speak",
+     "glossB": "he/she spoke"
+    },
+    {
+     "a": "compro",
+     "b": "compró",
+     "glossA": "I buy",
+     "glossB": "he/she bought"
+    },
+    {
+     "a": "termino",
+     "b": "terminó",
+     "glossA": "I finish",
+     "glossB": "he/she finished"
+    },
+    {
+     "a": "término",
+     "b": "termino",
+     "glossA": "term, end",
+     "glossB": "I finish"
+    },
+    {
+     "a": "término",
+     "b": "terminó",
+     "glossA": "term, end",
+     "glossB": "he/she finished"
+    },
+    {
+     "a": "practico",
+     "b": "practicó",
+     "glossA": "I practise",
+     "glossB": "he/she practised"
+    },
+    {
+     "a": "práctico",
+     "b": "practico",
+     "glossA": "practical",
+     "glossB": "I practise"
+    },
+    {
+     "a": "público",
+     "b": "publicó",
+     "glossA": "public",
+     "glossB": "he/she published"
+    },
+    {
+     "a": "depósito",
+     "b": "depositó",
+     "glossA": "deposit, tank",
+     "glossB": "he/she deposited"
+    },
+    {
+     "a": "sábana",
+     "b": "sabana",
+     "glossA": "bed sheet",
+     "glossB": "savanna"
+    },
+    {
+     "a": "célebre",
+     "b": "celebré",
+     "glossA": "famous",
+     "glossB": "I celebrated"
+    },
+    {
+     "a": "paso",
+     "b": "pasó",
+     "glossA": "step; I pass",
+     "glossB": "he/she passed"
+    },
+    {
+     "a": "miro",
+     "b": "miró",
+     "glossA": "I look",
+     "glossB": "he/she looked"
+    },
+    {
+     "a": "llamo",
+     "b": "llamó",
+     "glossA": "I call",
+     "glossB": "he/she called"
+    },
+    {
+     "a": "trabajo",
+     "b": "trabajó",
+     "glossA": "work; I work",
+     "glossB": "he/she worked"
+    }
+   ]
+  },
+  {
+   "id": "n-ny",
+   "title": "n / ñ",
+   "description": "The plain n against the palatal ñ.",
+   "items": [
+    {
+     "a": "ano",
+     "b": "año",
+     "glossA": "anus",
+     "glossB": "year"
+    },
+    {
+     "a": "cana",
+     "b": "caña",
+     "glossA": "grey hair",
+     "glossB": "cane"
+    },
+    {
+     "a": "pena",
+     "b": "peña",
+     "glossA": "sorrow",
+     "glossB": "rock, club"
+    },
+    {
+     "a": "mono",
+     "b": "moño",
+     "glossA": "monkey; overalls",
+     "glossB": "bun (hair)"
+    },
+    {
+     "a": "una",
+     "b": "uña",
+     "glossA": "a (feminine)",
+     "glossB": "nail"
+    },
+    {
+     "a": "cuna",
+     "b": "cuña",
+     "glossA": "cradle",
+     "glossB": "wedge"
+    },
+    {
+     "a": "sana",
+     "b": "saña",
+     "glossA": "healthy",
+     "glossB": "fury"
+    },
+    {
+     "a": "lana",
+     "b": "laña",
+     "glossA": "wool",
+     "glossB": "clamp"
+    },
+    {
+     "a": "tina",
+     "b": "tiña",
+     "glossA": "tub",
+     "glossB": "ringworm"
+    },
+    {
+     "a": "mana",
+     "b": "maña",
+     "glossA": "(it) flows",
+     "glossB": "knack"
+    },
+    {
+     "a": "dona",
+     "b": "doña",
+     "glossA": "(she) donates",
+     "glossB": "Mrs"
+    },
+    {
+     "a": "sueno",
+     "b": "sueño",
+     "glossA": "I sound",
+     "glossB": "dream; sleep"
+    },
+    {
+     "a": "unas",
+     "b": "uñas",
+     "glossA": "some (f.)",
+     "glossB": "nails"
+    },
+    {
+     "a": "anos",
+     "b": "años",
+     "glossA": "anuses",
+     "glossB": "years"
+    },
+    {
+     "a": "cano",
+     "b": "caño",
+     "glossA": "grey-haired",
+     "glossB": "pipe, spout"
+    },
+    {
+     "a": "tino",
+     "b": "tiño",
+     "glossA": "tact, aim",
+     "glossB": "I dye"
+    },
+    {
+     "a": "sonó",
+     "b": "soñó",
+     "glossA": "it sounded",
+     "glossB": "he/she dreamed"
+    }
+   ]
+  }
+ ]
+}

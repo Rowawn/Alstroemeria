@@ -14,8 +14,8 @@
   async function submit(event: Event) {
     event.preventDefault();
     error = "";
-    if (!media || !subtitle) {
-      error = "Choose an audio or video file and its subtitle or lyrics file.";
+    if (!media) {
+      error = "Choose an audio or video file.";
       return;
     }
     busy = true;
@@ -40,9 +40,12 @@
     <input type="file" accept="audio/*,video/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac,.mp4,.m4v,.webm,.mov" onchange={(e) => (media = e.currentTarget.files?.[0] ?? null)} />
   </label>
   <label>
-    Subtitles or lyrics (.srt, .vtt, .lrc)
+    Subtitles or lyrics (.srt, .vtt, .lrc), optional
     <input type="file" accept=".srt,.vtt,.lrc,text/vtt,text/plain" onchange={(e) => (subtitle = e.currentTarget.files?.[0] ?? null)} />
   </label>
+  {#if !subtitle}
+    <p class="muted small">Without subtitles the file is added as audio only; an installed transcriber (such as Whisper) can write the text later.</p>
+  {/if}
   <button class="primary" type="submit" disabled={busy}>
     {busy ? (progress < 1 ? `Uploading ${Math.round(progress * 100)}%` : "Importing…") : "Add"}
   </button>

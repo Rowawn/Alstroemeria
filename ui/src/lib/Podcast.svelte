@@ -60,8 +60,13 @@
         </span>
         {#if hasTranscript(e)}
           <button disabled={importing !== null} onclick={() => add(e.guid)}>{importing === e.guid ? "Downloading…" : "Add"}</button>
+        {:else if e.audioUrl}
+          <span class="muted small">no transcript</span>
+          <button disabled={importing !== null} onclick={() => add(e.guid)} title="Adds the audio only; transcribe it with an installed transcriber">
+            {importing === e.guid ? "Downloading…" : "Add audio"}
+          </button>
         {:else}
-          <span class="muted">no transcript</span>
+          <span class="muted small">no audio</span>
         {/if}
       </li>
     {/each}

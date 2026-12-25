@@ -200,7 +200,7 @@ async function uploadMedia(file: File, onProgress?: (fraction: number) => void):
 /** URL the webview can play a media-store file from (`alstmedia://` protocol, SPEC §8). */
 export const mediaUrl = (hash: string) => convertFileSrc(hash, "alstmedia");
 
-const bytesOf = async (file: File) => new Uint8Array(await file.arrayBuffer());
+const bytesOf = async (file: Blob) => new Uint8Array(await file.arrayBuffer());
 
 export const api = {
   languages: () => invoke<Language[]>("list_languages"),
@@ -213,19 +213,27 @@ export const api = {
       headers: { "x-language": language, "x-filename": encodeURIComponent(file.name) },
     }),
   importUrl: (language: string, url: string) => invoke<Work>("import_url", { language, url }),
-  importMedia: async (language: string, title: string, media: File, subtitle: File, onProgress?: (f: number) => void) => {
+  importMedia: async (language: string, title: string, media: File, subtitle: File | null, onProgress?: (f: number) => void) => {
     const upload = await uploadMedia(media, onProgress);
-    return invoke<Work>("import_media_file", await bytesOf(subtitle), {
+    return invoke<Work>("import_media_file", await bytesOf(subtitle ?? new Blob([])), {
       headers: {
         "x-language": language,
         "x-title": encodeURIComponent(title),
         "x-upload-id": upload,
         "x-media-name": encodeURIComponent(media.name),
         "x-media-type": media.type,
-        "x-subtitle-name": encodeURIComponent(subtitle.name),
+        "x-subtitle-name": encodeURIComponent(subtitle?.name ?? ""),
       },
     });
   },
+  /** Write a transcript for a work's audio file (SPEC §18.3); resolves with the ids of the new parts. */
+  setTranscript: (workId: string, mediaHash: string, cues: { start: number; end: number; text: string }[]) =>
+    invoke<string[]>("set_transcript", { workId, mediaHash, cues }),
+  /** Store a recording made by `alst.ui.record` (SPEC §18.4). */
+  saveRecording: async (extId: string, wav: Uint8Array, source: unknown) =>
+    invoke<{ recordingId: string; durationMs: number }>("recording_save", wav, {
+      headers: { "x-ext": encodeURIComponent(extId), "x-source": encodeURIComponent(JSON.stringify(source ?? {})) },
+    }),
   packs: () => invoke<PackInfo[]>("list_packs"),
   packOpenPath: (path: string) => invoke<PackOpened>("pack_open_path", { path }),
   packOpenFile: async (file: File, onProgress?: (f: number) => void) => {
@@ -268,8 +276,12 @@ export const api = {
   resolveExtensions: (language: string) => invoke<ResolvedView>("resolve_extensions", { language }),
   inspectExtension: async (file: File) => invoke<PackageInfo>("inspect_extension", await bytesOf(file)),
   installExtension: async (file: File) => invoke<ExtInfo>("install_extension", await bytesOf(file)),
+  nativePins: () =>
+    invoke<{ id: string; name: string; version: string; author: string; size: number; published: boolean; installedVersion: string | null; availableHere: boolean }[]>("native_pins"),
+  installPinned: (id: string) => invoke<ExtInfo>("install_pinned", { id }),
   uninstallExtension: (id: string) => invoke<void>("uninstall_extension", { id }),
   setExtensionEnabled: (id: string, enabled: boolean) => invoke<void>("set_extension_enabled", { id, enabled }),
+  allowNativeExtension: (id: string) => invoke<void>("allow_native_extension", { id }),
   setExtensionLanguages: (id: string, languages: string[]) => invoke<void>("set_extension_languages", { id, languages }),
   setExtensionSettings: (id: string, settings: Record<string, unknown>) =>
     invoke<void>("set_extension_settings", { id, settings }),

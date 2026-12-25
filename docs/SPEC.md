@@ -1700,3 +1700,87 @@ decoding in the core; linking practice results to SRS scheduling; a store or cat
 
 Written by the build: the step 1 spike results (microphone capture and native loading per platform), and what the build
 settled beyond §18.1–18.9.
+
+**Step 1 (spikes).**
+- *Native loading, macOS:* a trivial `cdylib` (only `alst_native_abi`) built by `cargo` (ad-hoc signed by the linker on arm64, not notarised) loads
+  through `libloading` from an arbitrary folder in a process that is not hardened. **Android:** *not yet verified on the Galaxy* (needs an install
+  the user approves). **Windows, Linux:** unverified here (no CI or VM yet); `libloading` is the standard route on both.
+- *Microphone capture, macOS:* wry 0.57's WKWebView delegate answers `requestMediaCapturePermission` with the system prompt when the app sets no
+  permission handler (our case), so `getUserMedia` works once Info.plist has `NSMicrophoneUsageDescription`. **Not yet run in the app.**
+  *Android:* wry's `RustWebChromeClient` already requests `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS` at runtime on `RESOURCE_AUDIO_CAPTURE`
+  when the manifest declares them. **Not yet run on the Galaxy.** `cpal` is *not* added until a platform fails.
+
+**Native tier (built).**
+- A native extension's manifest `runtime` has `libraries` (key → path; keys `macos-universal`, `macos-aarch64`, `macos-x86_64`, `windows-x86_64`,
+  `windows-aarch64`, `linux-x86_64`, `linux-aarch64`, `android-arm64`); an exact `<os>-<arch>` key wins over `macos-universal`. The package check
+  requires every listed library to be in the `.alext`. No library for the device (or iOS) → "not available on this device".
+- Libraries are loaded once and never unloaded. Two library files with the same path share statics, so each extension has its own file.
+  `Natives::stop` (disable, uninstall) runs `alst_native_shutdown` once; the extension is unusable until restart.
+- **Approvals are per device** (`local_native_approvals`, migration `0008_practice.sql`). Installing from a file (after the red warning and a ticked
+  "I trust…" box) approves; a package that arrives by sync is installed but **blocked** ("needs your confirmation on this device") until the user
+  allows it in the Extensions screen; a crash record also blocks ("crashed the app during <method>; enable to try again"). `Registry::blocked`
+  feeds `active_manifest`, the resolver and `ExtInfo.blocked`. Extension *enabled* state is synced; approval is not.
+- `host->call` refuses `ui.*`, `native.*` and `reader.*`. Jobs: the worker's own job number is mapped to the core's; `ext:progress` events carry the
+  worker's number back; `native.cancel` also stops a `files.download`.
+- `alst.files.download` keeps a `.part` file and resumes with `Range`; a finished file that already matches `sha256` makes no request; a cut
+  connection with a declared `size` leaves the part for a retry.
+- `migration 0008` also holds `local_recordings` (step 6 uses it).
+
+**Audio (built).** `alst-audio` uses `rubato 0.16` (plain `Vec` API; 5.x would add `audioadapter-buffers`). The decoder's own sample rate wins over the
+container's (an ALAC file made by `afconvert` disagrees with its MP4 header). Contours: `0` = unvoiced; an isolated voiced frame without a voiced
+neighbour is dropped; digital silence or peaks under -55 dB have nothing to compare. Intonation = max(r, 0) × 100 (a reversed contour scores ~0,
+an unrelated one ~0); rhythm = 100 × (½ path straightness + ½ speaking-time ratio). `alst.audio.contour` is limited to 2 minutes per source.
+
+**Transcription (built).**
+- `contributes.transcribers` needs `media:read` (checked when the manifest is read). `transcribe` and `cancelTranscribe` are worker hooks; the
+  `transcribe` call has no timeout and a failure does **not** mark the extension errored (the user's Cancel is a rejection too). `alst.progress`
+  reports against the `job` the hook received. The UI keeps jobs by media hash (`ui/src/lib/ext/transcribe.svelte.ts`); the reader shows the
+  Transcribe row for a part with present audio and no text, the library a "transcribing…" tag.
+- `alst-pack::sources::Env::set_transcript` cleans the cues (whitespace folded, empty ones dropped, sorted), groups them with `alst-text`'s
+  `into_parts(…, 5000)` and calls `alst-core::store::set_transcript(work_id, media_hash, parts)`: the grouping stays out of `alst-core`
+  (which cannot depend on `alst-text`), so the store takes built parts. New parts take the place of the old ones in the work's order
+  (`idx` from the first replaced part; later parts of other media in the same work are not shifted). Every column of a part is written with one
+  clock, so text and timing never come from two devices. Known gap: two devices that transcribe the same file with *different part counts*
+  converge, but the result can mix the newer device's parts with the other device's extra tail; transcribing again replaces all of them.
+- `alst.audio.duration({media})` (needs `media:read`) was added for libraries that report progress; `host->call` reaches `audio.*` too.
+- Audio-only imports: a file with no subtitles (Library → media tab, subtitle optional), a direct media URL without a transcript URL and a podcast
+  episode without a transcript in its feed become one part with `media_hash`, empty text and no timing.
+
+**Whisper (built).**
+- `extensions/native-whisper` has no `extension.json` at its root (the app embeds `extensions/*` as bundled extensions): the package lives in
+  `package/`, and the registry skips a bundled folder that has a `package/` and no manifest. Its build output goes to `target/native-whisper`.
+- whisper.cpp's own VAD is used (`enable_vad` + `set_vad_model_path`) instead of a separate pass. The Silero model is shipped in the package
+  (`models/ggml-silero-v5.1.2.bin`, added by `scripts/build-native-whisper.mjs assemble` after a sha256 check) and found through the new
+  `extDir` key of `alst_native_init`'s config (the extension's read-only folder); models downloaded with `alst.files.download` live in `dataDir`.
+- Settings are the extension's own options (storage, edited on its "Whisper" screen), not `contributes.settings`. The screen adds a "Whisper" tab.
+  A library receives model file names only, never paths.
+- Models are pinned in `package/main.js` (sizes and sha256 from the Hugging Face API): tiny-q5_1 32,152,673 B, base-q5_1 59,707,625 B,
+  small-q5_1 190,085,487 B, medium-q5_0 539,212,467 B (desktop only).
+- Android: whisper-rs-sys links `c++_shared`; `extensions/native-whisper/build.rs` puts an empty `libc++_shared.a` first in the link path and links
+  with `-static-libstdc++` so the library needs no extra file.
+- The app's **Transcription** tab lists transcribers and installs pinned native extensions (`crates/alst-ext/native-pins.json`; `sha256` and `size`
+  stay empty until the release is published, and the tab then says "not published yet" and points at Install from file).
+
+**Recording, library and practice (built).**
+- `alst.ui.record` is served by the main window (`ui/src/lib/ext/record.svelte.ts`): `getUserMedia` (mono, echo cancellation, noise suppression and AGC
+  off, so pitch is not touched) → `public/recorder-worklet.js` (an `AudioWorklet` loaded from the app's own origin: the CSP has no `blob:` script source;
+  a `ScriptProcessorNode` is the fallback) → 16 kHz 16-bit PCM → one WAV → `recording_save` (a Tauri command the UI host calls with the asking
+  extension's id; the core checks the manifest's `microphone` permission and that the file is a recorder-made WAV: 16 kHz, mono, 16-bit, ≤ 61 s).
+  The PCM is held in memory until Stop (at most 60 s ≈ 1.9 MB) and sent once, not chunked. A permission is also needed in the manifest of the
+  extension (`microphone` is shown with a warning on install). macOS: `src-tauri/Info.plist` has `NSMicrophoneUsageDescription`. Android:
+  `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` are in the manifest; wry's `RustWebChromeClient` asks at first use.
+- `alstmedia://…/rec/<id>` serves a recording (ranges supported). The id is a UUIDv7, so unguessable; when the request's `Referer` names an
+  extension (`alstext://<id>/…`), it must be the owner, else 403. `audio.recordings.list/delete/deleteAll/usage` act on the caller's own rows only.
+- New methods beyond §18.2: `alst.library.parts({workId})` (parts with `timed`), `alst.core.tokenize(language, text)` (open to every extension:
+  it only works on the text it is given; `reading` is the hiragana reading for Japanese), `alst.audio.duration({media})`.
+  `alst.extensions.contributions` returns `{extensionId, item}` from the core and the UI host adds `baseUrl` (the URL form differs by platform).
+  Screens relay `alst.*` calls like panels; the screen CSP's `media-src` now includes `alstext:`.
+- `alst.tts`: desktop uses `speechSynthesis` in the main window; the Android bridge is `AlstTts.kt` registered with `addJavascriptInterface` next to the
+  existing `AlstAndroid` bridge (simpler than a Tauri plugin; it is the same `TextToSpeech` class). The Android manifest declares the `TTS_SERVICE`
+  query that Android 11+ needs. `speak` resolves when the speech ends.
+- `module.practice`: pure logic in `lib.js` (Vitest), the screen in `screen.js`. Options live in the module's storage. Recordings of a cue are
+  tagged `source.cueKey` and pruned to the newest 3 or 1; with "none" the one just made is kept until the user leaves the cue (or the
+  part), then deleted. Minimal-pair data: `extensions/lang-{es,ja,ko}/minimal-pairs.json`, declared by
+  `contributes.minimalPairs`; language extensions are data only and may contribute them. Set sizes: es 16/20/17, ja 17/16/12, ko 20/16 pairs.
+  The pair lists were written for M11 and have **not been reviewed by native speakers**. The pitch-accent set that needs recorded audio
+  (`needsAudio`) is supported by the format and hidden when no item has audio; none ships.

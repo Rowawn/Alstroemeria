@@ -12,6 +12,8 @@
   import Export from "$lib/Export.svelte";
   import FilePrompt from "$lib/FilePrompt.svelte";
   import ScreenHost from "$lib/ScreenHost.svelte";
+  import Transcription from "$lib/Transcription.svelte";
+  import RecordOverlay from "$lib/RecordOverlay.svelte";
   import { closeScreen, nav, screens } from "$lib/ext/screens.svelte";
   import type { ExtInfo } from "$lib/ext/types";
   import Extensions from "$lib/Extensions.svelte";
@@ -37,6 +39,11 @@
       extScreens = [];
     }
   }
+  // An install or enable elsewhere changes the contributed screens: refresh on every tab change.
+  $effect(() => {
+    void tab;
+    void loadScreens();
+  });
   const overlayExt = $derived(screens.overlay ? extScreens.find((s) => s.ext.id === screens.overlay!.extId)?.ext : undefined);
   let partId = $state<string | null>(null);
   let error = $state("");
@@ -61,6 +68,10 @@
       tab = "library";
       packInbox.path = path;
     };
+    // Progress of native calls and downloads goes back to the worker that started them (SPEC §18.1).
+    const unlistenProgress = listen<{ extId: string; job: number; fraction: number; message: string }>("ext:progress", (e) =>
+      extHost.deliverProgress(e.payload.extId, e.payload.job, e.payload.fraction, e.payload.message),
+    );
     const unlistenPack = listen<string>("alst:open-pack", (e) => openPack(e.payload));
     api.takePendingPack().then((p) => p && openPack(p)).catch(() => {});
     api
@@ -84,6 +95,7 @@
     return () => {
       void unlisten.then((fn) => fn());
       void unlistenPack.then((fn) => fn());
+      void unlistenProgress.then((fn) => fn());
     };
   });
 </script>
@@ -106,6 +118,7 @@
         {#each extScreens as s (s.ext.id + s.id)}
           <button class:primary={tab === `screen:${s.ext.id}:${s.id}`} onclick={() => (tab = `screen:${s.ext.id}:${s.id}`)}>{s.title}</button>
         {/each}
+        <button class:primary={tab === "transcription"} onclick={() => (tab = "transcription")}>Transcription</button>
         <button class:primary={tab === "extensions"} onclick={() => { tab = "extensions"; void loadScreens(); }}>Extensions</button>
         <button class:primary={tab === "devices"} onclick={() => (tab = "devices")}>Devices</button>
         <button class:primary={tab === "about"} onclick={() => (tab = "about")}>About</button>
@@ -127,6 +140,8 @@
         <Dictionaries {languages} />
       {:else if tab === "languages"}
         <Languages />
+      {:else if tab === "transcription"}
+        <Transcription {languages} onOpenExtensions={() => (tab = "extensions")} onChanged={loadScreens} />
       {:else if tab === "extensions"}
         <Extensions {languages} />
       {:else if tab === "devices"}
@@ -143,6 +158,8 @@
     {/if}
   {/if}
 </main>
+
+<RecordOverlay />
 
 {#if screens.overlay && overlayExt}
   <div class="overlay">

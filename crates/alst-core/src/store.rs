@@ -24,6 +24,64 @@ pub struct NewPart {
     pub timing: Option<String>,
 }
 
+/// A part of a transcript made by an extension (SPEC §18.3); `timing` is `parts.timing` JSON.
+#[derive(Debug, Clone)]
+pub struct TranscriptPart {
+    pub title: String,
+    pub text: String,
+    pub word_count: i64,
+    pub timing: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryWork {
+    pub id: String,
+    pub language: String,
+    pub title: String,
+    pub kind: String,
+    pub created_at: i64,
+    pub part_count: i64,
+    /// Parts with audio and cue timing.
+    pub timed_parts: i64,
+    /// First part (the first timed one when asked for timed works).
+    pub first_part_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryPartInfo {
+    pub id: String,
+    pub idx: i64,
+    pub title: Option<String>,
+    pub word_count: i64,
+    pub timed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryPart {
+    pub id: String,
+    pub work_id: String,
+    pub idx: i64,
+    pub part_title: Option<String>,
+    pub text: String,
+    pub media_hash: Option<String>,
+    pub timing: Option<serde_json::Value>,
+    pub language: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingRow {
+    pub id: String,
+    pub created_at: i64,
+    pub duration_ms: i64,
+    pub source: serde_json::Value,
+    pub bytes: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewWork {
     pub language: String,
@@ -404,6 +462,54 @@ impl Store {
             source_license: pack.and_then(|p| p.license.clone()),
             attribution: pack.and_then(|p| p.attribution.clone()),
         })
+    }
+
+    /// Replace the parts a work has for `media_hash` with `parts` (SPEC §18.3). Part ids derive from
+    /// `(work_id, media_hash, index)` (§9.1), so two devices that transcribe the same file write the same rows and converge
+    /// part by part; every column of a part is written with one clock, so text and timing never come from different devices.
+    /// Parts of that file that are not in the new set (the audio-only part, a longer earlier transcript) are tombstoned.
+    /// The new parts take the place of the old ones in the work's order. Returns the new part ids.
+    pub fn set_transcript(&mut self, work_id: &str, media_hash: &str, parts: &[TranscriptPart]) -> Result<Vec<String>> {
+        if parts.is_empty() {
+            return Err(Error::Invalid("a transcript needs at least one part".into()));
+        }
+        let stamp = self.clock.tick(hlc::wall_ms());
+        let site = self.site_id.clone();
+        let tx = self.conn.transaction()?;
+        let work_live: bool = tx.query_row("SELECT count(*) FROM works WHERE id = ?1 AND deleted = 0", [work_id], |r| Ok(r.get::<_, i64>(0)? > 0))?;
+        if !work_live {
+            return Err(Error::Invalid(format!("no work {work_id}")));
+        }
+        let old: Vec<(String, i64)> = {
+            let mut stmt = tx.prepare("SELECT id, idx FROM parts WHERE work_id = ?1 AND media_hash = ?2 AND deleted = 0 ORDER BY idx")?;
+            let rows = stmt.query_map(params![work_id, media_hash], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let base: i64 = match old.first() {
+            Some((_, idx)) => *idx,
+            None => tx.query_row("SELECT coalesce(max(idx) + 1, 0) FROM parts WHERE work_id = ?1 AND deleted = 0", [work_id], |r| r.get(0))?,
+        };
+        let created = hlc::wall_ms() as i64;
+        let ids: Vec<String> = (0..parts.len()).map(|i| derive_id("parts", &[work_id, media_hash, &i.to_string()])).collect();
+        for (i, (id, part)) in ids.iter().zip(parts).enumerate() {
+            let cols: Vec<(&str, Value)> = vec![
+                ("created_at", created.into()),
+                ("deleted", 0.into()),
+                ("work_id", work_id.to_string().into()),
+                ("idx", (base + i as i64).into()),
+                ("title", part.title.clone().into()),
+                ("text", part.text.clone().into()),
+                ("word_count", part.word_count.into()),
+                ("media_hash", media_hash.to_string().into()),
+                ("timing", part.timing.clone().into()),
+            ];
+            put_row(&tx, "parts", id, &cols, stamp, &site)?;
+        }
+        for (id, _) in old.iter().filter(|(id, _)| !ids.contains(id)) {
+            update_cols(&tx, "parts", id, &[("deleted", 1.into())], stamp, &site)?;
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     /// Update one column of a work; the change is recorded with a fresh clock.
@@ -1010,6 +1116,126 @@ impl Store {
 
     pub fn delete_dictionary(&mut self, id: &str) -> Result<bool> {
         self.tombstone("dictionaries", id)
+    }
+
+    // ---- library read access for extensions (SPEC §18.2) --------------------------------------
+
+    /// Works for `alst.library.works`: optionally one language and only those with at least one timed part.
+    pub fn library_works(&self, language: Option<&str>, timed_only: bool) -> Result<Vec<LibraryWork>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT w.id, w.language, w.title, w.kind, w.created_at,
+                    (SELECT count(*) FROM parts p WHERE p.work_id = w.id AND p.deleted = 0),
+                    (SELECT count(*) FROM parts p WHERE p.work_id = w.id AND p.deleted = 0 AND p.timing IS NOT NULL AND p.media_hash IS NOT NULL),
+                    (SELECT p.id FROM parts p WHERE p.work_id = w.id AND p.deleted = 0 AND (?3 = 0 OR (p.timing IS NOT NULL AND p.media_hash IS NOT NULL)) ORDER BY p.idx LIMIT 1)
+             FROM works w WHERE w.deleted = 0 AND w.archived = 0 AND (?1 IS NULL OR w.language = ?1)
+             ORDER BY w.created_at DESC, w.id DESC",
+        )?;
+        let rows = stmt.query_map(params![language, 0, timed_only as i64], |r| {
+            Ok(LibraryWork {
+                id: r.get(0)?,
+                language: r.get(1)?,
+                title: r.get(2)?,
+                kind: r.get(3)?,
+                created_at: r.get(4)?,
+                part_count: r.get(5)?,
+                timed_parts: r.get(6)?,
+                first_part_id: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?.into_iter().filter(|w| !timed_only || w.timed_parts > 0).collect())
+    }
+
+    /// The parts of a work in order, for `alst.library.parts`: `timed` = has audio and cue timing.
+    pub fn library_parts(&self, work_id: &str) -> Result<Vec<LibraryPartInfo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, idx, title, word_count, (media_hash IS NOT NULL AND timing IS NOT NULL) FROM parts WHERE work_id = ?1 AND deleted = 0 ORDER BY idx",
+        )?;
+        let rows = stmt.query_map([work_id], |r| Ok(LibraryPartInfo { id: r.get(0)?, idx: r.get(1)?, title: r.get(2)?, word_count: r.get(3)?, timed: r.get::<_, i64>(4)? != 0 }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A part with its work's language and title, for `alst.library.part`.
+    pub fn library_part(&self, id: &str) -> Result<LibraryPart> {
+        self.conn
+            .query_row(
+                "SELECT p.id, p.work_id, p.idx, p.title, p.text, p.media_hash, p.timing, w.language, w.title
+                 FROM parts p JOIN works w ON w.id = p.work_id WHERE p.id = ?1 AND p.deleted = 0 AND w.deleted = 0",
+                [id],
+                |r| {
+                    Ok(LibraryPart {
+                        id: r.get(0)?,
+                        work_id: r.get(1)?,
+                        idx: r.get(2)?,
+                        part_title: r.get(3)?,
+                        text: r.get(4)?,
+                        media_hash: r.get(5)?,
+                        timing: r.get::<_, Option<String>>(6)?.and_then(|t| serde_json::from_str(&t).ok()),
+                        language: r.get(7)?,
+                        title: r.get(8)?,
+                    })
+                },
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Error::Invalid(format!("no part {id}")),
+                e => e.into(),
+            })
+    }
+
+    // ---- recordings (device-local, SPEC §18.4) ------------------------------------------------
+
+    pub fn recording_add(&mut self, id: &str, ext_id: &str, duration_ms: i64, source: &serde_json::Value, bytes: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO local_recordings (id, extension_id, created_at, duration_ms, source, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, ext_id, hlc::wall_ms() as i64, duration_ms, source.to_string(), bytes],
+        )?;
+        Ok(())
+    }
+
+    /// Newest first; `rowid` (insertion order) settles recordings made in the same millisecond.
+    pub fn recordings_of(&self, ext_id: &str) -> Result<Vec<RecordingRow>> {
+        let mut stmt = self.conn.prepare("SELECT id, created_at, duration_ms, source, bytes FROM local_recordings WHERE extension_id = ?1 ORDER BY created_at DESC, rowid DESC")?;
+        let rows = stmt.query_map([ext_id], |r| {
+            Ok(RecordingRow {
+                id: r.get(0)?,
+                created_at: r.get(1)?,
+                duration_ms: r.get(2)?,
+                source: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(serde_json::Value::Null),
+                bytes: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Delete one recording row (returns whether it belonged to `ext_id`).
+    pub fn recording_delete(&mut self, ext_id: &str, id: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM local_recordings WHERE id = ?1 AND extension_id = ?2", params![id, ext_id])? > 0)
+    }
+
+    pub fn recordings_delete_all(&mut self, ext_id: &str) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM local_recordings WHERE extension_id = ?1", [ext_id])?)
+    }
+
+    // ---- native extension approvals (device-local, SPEC §18.1) ---------------------------------
+
+    /// Ids of native extensions the user confirmed on this device.
+    pub fn native_approved(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM local_native_approvals ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn approve_native(&mut self, id: &str, version: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO local_native_approvals (id, version, approved_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET version = excluded.version, approved_at = excluded.approved_at",
+            rusqlite::params![id, version, hlc::wall_ms() as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn revoke_native(&mut self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM local_native_approvals WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// Record an installed `.alext` (already in the media store as `media_hash`).

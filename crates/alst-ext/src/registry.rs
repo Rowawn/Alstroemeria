@@ -43,6 +43,8 @@ pub struct LoadError {
 pub struct Registry {
     exts: BTreeMap<String, Extension>,
     pub errors: Vec<LoadError>,
+    /// Native extensions that may not run on this device yet, with the reason (SPEC §18.1): not confirmed here, or crashed the app.
+    pub blocked: BTreeMap<String, String>,
 }
 
 impl Registry {
@@ -51,6 +53,11 @@ impl Registry {
         let mut reg = Registry::default();
         for dir in bundled.dirs() {
             let name = dir.path().display().to_string();
+            // A folder with sources and a `package/` (extensions that are built and shipped separately, like
+            // `native-whisper`, SPEC §18.6) is not a bundled extension.
+            if dir.get_file(dir.path().join("extension.json")).is_none() && dir.get_dir(dir.path().join("package")).is_some() {
+                continue;
+            }
             let loaded = dir
                 .get_file(dir.path().join("extension.json"))
                 .ok_or_else(|| Error::Manifest("no extension.json".into()))
@@ -105,6 +112,37 @@ impl Registry {
                     self.errors.push(LoadError { location: location.into(), message: format!("duplicate id '{}'", ext.manifest.id) });
                 }
             }
+        }
+    }
+
+    /// Recompute [`Registry::blocked`]: a native extension needs the user's confirmation on each device (the package may
+    /// have arrived by sync), and one that crashed the app stays off until enabled again.
+    pub fn compute_blocked(&mut self, approved: &[String], app_data: &Path) {
+        self.blocked.clear();
+        for e in self.exts.values().filter(|e| e.manifest.is_native()) {
+            let id = &e.manifest.id;
+            if let Some(method) = crate::native::Natives::crash_reason(app_data, id) {
+                self.blocked.insert(id.clone(), format!("crashed the app during {method}; enable to try again"));
+            } else if !approved.iter().any(|a| a == id) {
+                self.blocked.insert(id.clone(), "native code: needs your confirmation on this device".into());
+            }
+        }
+    }
+
+    /// The folder an installed extension lives in.
+    pub fn ext_dir(&self, id: &str) -> Option<PathBuf> {
+        match &self.exts.get(id)?.files {
+            Files::Disk { root } => Some(root.clone()),
+            Files::Embedded { .. } => None,
+        }
+    }
+
+    /// Absolute path of the library this device would load for a native extension.
+    pub fn library_path(&self, id: &str) -> Option<PathBuf> {
+        let e = self.exts.get(id)?;
+        match &e.files {
+            Files::Disk { root } => Some(root.join(e.manifest.library_for_device()?)),
+            Files::Embedded { .. } => None,
         }
     }
 
@@ -207,6 +245,30 @@ mod tests {
         assert!(reg.read_file("addon.one", "nope.js").is_err());
         assert!(reg.read_file("nope", "main.js").is_err());
         assert_eq!(reg.get("addon.one").unwrap().source, Source::Installed);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn native_extensions_are_blocked_until_approved_or_after_a_crash() {
+        let root = tmp("native-blocked");
+        let manifest = serde_json::json!({
+            "id": "n.ext", "name": "N", "version": "1.0.0", "kind": "addon", "license": "MIT", "apiVersion": "^1.0",
+            "targets": ["*"], "platforms": ["macos", "linux", "windows", "android"],
+            "runtime": { "type": "native", "entry": "main.js", "libraries": { "macos-universal": "lib/l", "linux-x86_64": "lib/l", "windows-x86_64": "lib/l", "android-arm64": "lib/l" } }
+        })
+        .to_string();
+        let zip = crate::install::tests::zip_of(&[("extension.json", manifest.as_bytes()), ("main.js", b"//"), ("lib/l", b"x")]);
+        crate::install::install(&root, &crate::install::read_package(&zip).unwrap()).unwrap();
+        let mut reg = Registry::load(&BUNDLED, Some(&root));
+        reg.compute_blocked(&[], &root);
+        assert!(reg.blocked["n.ext"].contains("confirmation on this device"));
+        reg.compute_blocked(&["n.ext".to_string()], &root);
+        assert!(reg.blocked.is_empty());
+        std::fs::create_dir_all(root.join("native-crashed")).unwrap();
+        std::fs::write(root.join("native-crashed/n.ext"), "transcribe").unwrap();
+        reg.compute_blocked(&["n.ext".to_string()], &root);
+        assert!(reg.blocked["n.ext"].contains("crashed the app during transcribe"));
+        assert!(reg.library_path("n.ext").is_none_or(|p| p.ends_with("lib/l")));
         std::fs::remove_dir_all(root).ok();
     }
 

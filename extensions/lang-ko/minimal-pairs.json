@@ -1,0 +1,234 @@
+{
+ "sets": [
+  {
+   "id": "stops",
+   "title": "Plain / tense / aspirated",
+   "description": "ㄷ ㄸ ㅌ, ㅂ ㅃ ㅍ, ㄱ ㄲ ㅋ, ㅈ ㅉ ㅊ: the three-way contrast (달 / 딸 / 탈).",
+   "items": [
+    {
+     "a": "달",
+     "b": "딸",
+     "glossA": "moon",
+     "glossB": "daughter"
+    },
+    {
+     "a": "달",
+     "b": "탈",
+     "glossA": "moon",
+     "glossB": "mask"
+    },
+    {
+     "a": "딸",
+     "b": "탈",
+     "glossA": "daughter",
+     "glossB": "mask"
+    },
+    {
+     "a": "불",
+     "b": "뿔",
+     "glossA": "fire",
+     "glossB": "horn"
+    },
+    {
+     "a": "불",
+     "b": "풀",
+     "glossA": "fire",
+     "glossB": "grass"
+    },
+    {
+     "a": "뿔",
+     "b": "풀",
+     "glossA": "horn",
+     "glossB": "grass"
+    },
+    {
+     "a": "개",
+     "b": "깨",
+     "glossA": "dog",
+     "glossB": "sesame"
+    },
+    {
+     "a": "개",
+     "b": "캐",
+     "glossA": "dog",
+     "glossB": "(to) dig"
+    },
+    {
+     "a": "깨",
+     "b": "캐",
+     "glossA": "sesame",
+     "glossB": "(to) dig"
+    },
+    {
+     "a": "자다",
+     "b": "짜다",
+     "glossA": "to sleep",
+     "glossB": "salty / to squeeze"
+    },
+    {
+     "a": "자다",
+     "b": "차다",
+     "glossA": "to sleep",
+     "glossB": "to kick / cold"
+    },
+    {
+     "a": "짜다",
+     "b": "차다",
+     "glossA": "salty / to squeeze",
+     "glossB": "to kick / cold"
+    },
+    {
+     "a": "지다",
+     "b": "찌다",
+     "glossA": "to lose",
+     "glossB": "to steam"
+    },
+    {
+     "a": "지다",
+     "b": "치다",
+     "glossA": "to lose",
+     "glossB": "to hit"
+    },
+    {
+     "a": "찌다",
+     "b": "치다",
+     "glossA": "to steam",
+     "glossB": "to hit"
+    },
+    {
+     "a": "방",
+     "b": "빵",
+     "glossA": "room",
+     "glossB": "bread"
+    },
+    {
+     "a": "담",
+     "b": "땀",
+     "glossA": "wall",
+     "glossB": "sweat"
+    },
+    {
+     "a": "굴",
+     "b": "꿀",
+     "glossA": "oyster; cave",
+     "glossB": "honey"
+    },
+    {
+     "a": "부리",
+     "b": "뿌리",
+     "glossA": "beak",
+     "glossB": "root"
+    },
+    {
+     "a": "발",
+     "b": "팔",
+     "glossA": "foot",
+     "glossB": "arm; eight"
+    }
+   ]
+  },
+  {
+   "id": "eo-o",
+   "title": "ㅓ / ㅗ",
+   "description": "The vowels ㅓ and ㅗ (거 / 고).",
+   "items": [
+    {
+     "a": "거",
+     "b": "고",
+     "glossA": "(that) thing",
+     "glossB": "(to) go"
+    },
+    {
+     "a": "선",
+     "b": "손",
+     "glossA": "line",
+     "glossB": "hand"
+    },
+    {
+     "a": "먹",
+     "b": "목",
+     "glossA": "ink",
+     "glossB": "neck"
+    },
+    {
+     "a": "정",
+     "b": "종",
+     "glossA": "affection",
+     "glossB": "bell"
+    },
+    {
+     "a": "덕",
+     "b": "독",
+     "glossA": "virtue",
+     "glossB": "poison"
+    },
+    {
+     "a": "벌",
+     "b": "볼",
+     "glossA": "bee; punishment",
+     "glossB": "cheek"
+    },
+    {
+     "a": "서",
+     "b": "소",
+     "glossA": "(to) stand",
+     "glossB": "cow"
+    },
+    {
+     "a": "걸",
+     "b": "골",
+     "glossA": "(to) hang",
+     "glossB": "goal"
+    },
+    {
+     "a": "넣다",
+     "b": "놓다",
+     "glossA": "to put in",
+     "glossB": "to put down"
+    },
+    {
+     "a": "거리",
+     "b": "고리",
+     "glossA": "street",
+     "glossB": "ring"
+    },
+    {
+     "a": "거지",
+     "b": "고지",
+     "glossA": "beggar",
+     "glossB": "notice"
+    },
+    {
+     "a": "서리",
+     "b": "소리",
+     "glossA": "frost",
+     "glossB": "sound"
+    },
+    {
+     "a": "억",
+     "b": "옥",
+     "glossA": "hundred million",
+     "glossB": "jade"
+    },
+    {
+     "a": "털",
+     "b": "톨",
+     "glossA": "fur",
+     "glossB": "grain (counter)"
+    },
+    {
+     "a": "섬",
+     "b": "솜",
+     "glossA": "island",
+     "glossB": "cotton"
+    },
+    {
+     "a": "점",
+     "b": "좀",
+     "glossA": "dot",
+     "glossB": "a bit"
+    }
+   ]
+  }
+ ]
+}

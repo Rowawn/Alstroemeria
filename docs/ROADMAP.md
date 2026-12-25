@@ -575,3 +575,74 @@ reader), §9.1 (derived ids), §11.1 and §11.11 (screens, term actions: the pat
    scores in Stats on the other; a minimal-pairs round on both (TTS voices present?). Write "M11 status" here.
 
 Out of scope: SPEC §18.9.
+
+### M11 status
+
+Done: steps 1 (partly), 2–7. Step 8 (the checks on the Mac and the Galaxy with the user) is **not done**: it needs the user and the phone.
+
+- **Native tier (step 2):** `alst-ext::native` (C ABI v1, `libloading`, at most 2 calls at a time per extension, cancel, crash marker, libraries never
+  unloaded), `alst.native.*`, `alst.files.*` (resume, pinned sha256, redirects only with a pin), `sdk/native/alstroemeria.h` and the `alst-native`
+  helper crate, a test extension built by the tests, per-device approval of native extensions (`local_native_approvals`; a package that arrives by sync is
+  blocked until the user allows it here), the red warning with a second confirmation and the "native" badge on the Extensions screen, library keys per
+  platform ("not available on this device"). Migration `0008_practice.sql`.
+- **`crates/alst-audio` (step 3):** symphonia decoding (MP3, AAC/M4A, FLAC, Vorbis, WAV, ALAC, MKV, Ogg; Opus refused with the convert message),
+  rubato resampling, seeking, the 15-minute cap; YIN contours; comparison with DTW. `alst.audio.contour/compare/duration`, `host->pcm`, `media:read`.
+- **Transcription (step 4):** `contributes.transcribers`, the `transcribe` / `cancelTranscribe` hooks, `alst.progress`, progress row with Cancel in the
+  reader, library tag, `store::set_transcript` with derived part ids, audio-only imports (media file without subtitles, direct URL, podcast episode without
+  transcript).
+- **Whisper (step 5):** `extensions/native-whisper` (whisper-rs 0.16 / whisper.cpp, built-in Silero VAD, chunking at the quietest second, cancel), model
+  manager screen with pinned downloads and a benchmark, `scripts/build-native-whisper.mjs`, `native-extensions.yml`, the app's Transcription tab with
+  "Install Whisper" from a pinned entry (`crates/alst-ext/native-pins.json`, hash and size empty until a release exists).
+- **Recording and host additions (step 6):** `alst.ui.record` with the host overlay, recordings API and `alstmedia://…/rec/<id>`, `alst.library.*`,
+  `alst.tts.*` (desktop `speechSynthesis`; Android `AlstTts.kt`), `alst.extensions.contributions`, `contributes.cueActions` and `minimalPairs`,
+  `alst.core.tokenize`, the `library:read` and `microphone` permissions; schema, `.d.ts`, `panel.js` updated.
+- **`extensions/module-practice` (step 7):** shadowing (listen-then-repeat and speak-along, contour chart, three scores), dictation (word diff, kana
+  matching for Japanese, character diff), minimal pairs (rounds of up to 20, weighted to misses), stats, settings; minimal-pair sets in `lang-es`,
+  `lang-ja`, `lang-ko`.
+
+Tests: `cargo test --workspace` (324), `npm test` (112) and `npm run check` pass; `cargo deny check licenses` passes. New: manifest, permission, resolver and
+package checks for native extensions; the loader against a real library built from `crates/alst-ext/tests/fixtures/native-test` (echo, errors, a panic that
+is an error and not a crash, progress and cancel, host calls and PCM through the bridge, the two-at-a-time queue, crash markers, stop, init failure);
+`files` (resume, cancel, sha256 mismatch, pinned redirects, size and URL limits); `alst-audio` (stereo 44.1 kHz → 16 kHz, seeking, 15-minute cap, real AAC, FLAC
+and ALAC files made with `afconvert`, the Opus message; synthetic-signal contour and comparison tests, including the stretched-and-shifted copy scoring high and
+the reversed contour low); `set_transcript` and a sync property test (two devices transcribe the same file with different part counts and converge, every live
+part whole); audio-only imports; recordings (save, list, usage, ownership); the host methods and their permission checks; the module's pure logic, worker and
+the shipped pair data (Vitest). `extensions/native-whisper` has its own tests (`cargo test --release` there): the cut-point and language-code unit tests run
+in CI (`native-whisper` job); the **real-clip test** (library + the real host loader + `ggml-base-q5_1.bin` + the Silero VAD model, a Spanish and a Japanese clip
+made with macOS `say`) ran on the Mac and passed with `ALST_WHISPER_FIXTURES` set (base model, CPU: about 1.4 s and 1.1 s for ~8 s clips; the text came
+back close to the clips, with the usual errors of a small model on synthetic speech). The module's screen was also driven in a browser against a fake host
+(shadow record → scores and chart → event, dictation check with a wrong word, a minimal-pairs round at phone size, stats).
+
+Builds made for step 8 (not installed anywhere): the macOS app (`target/release/bundle/macos/Alstroemeria.app`, ad-hoc signed as before; the updater
+signature step needs `TAURI_SIGNING_PRIVATE_KEY`), the Android release APK signed with the release key (`app-universal-release.apk`, certificate
+CN=Alstroemeria), `libwhisper_ext.so` for `aarch64-linux-android` (needs only libc, libm, libdl; the C++ runtime is static), and
+`dist/native.whisper-1.0.0.alext` (macOS x86_64 + Android arm64 libraries, the VAD model; a local package, not the CI one: its `macos-universal` library
+is this Mac's single architecture).
+
+Step 8, what to check with the user (nothing below has been run):
+1. Install the app on the Mac and the phone (release builds above). Spike (a): press Record in Practice on each and see whether the microphone prompt
+   appears and the recording plays back (macOS prompt from `Info.plist`; Android prompt from wry). If a platform cannot capture, add `cpal` behind the
+   same API (SPEC §18.4) and record the outcome in SPEC §18.10. Windows and Linux were not tried.
+2. Spike (b) on the Galaxy: Extensions → Install .alext → `native.whisper-1.0.0.alext` on the Mac; sync to the phone; the package arrives *blocked*
+   ("needs your confirmation on this device"); allow it; open the Whisper tab; download `base`; transcribe a clip. A `dlopen` failure shows as "can't load …".
+3. On the Mac: Whisper tab → download `small`; import a podcast episode without a transcript (Library → Podcast → Add audio) or an audio file without subtitles;
+   Transcribe in the reader; sync to the phone and read it there. Note the speed on the phone (Whisper tab → Run benchmark).
+4. Shadow and dictate a few cues on both devices; check the scores appear in Stats on the other device. Run a minimal-pairs round on both and say whether
+   TTS voices were present (macOS Spoken Content; Android Speech services language data).
+
+Known gaps:
+- Spikes and step 8 above are unverified on real devices. Windows and Linux builds of the app and of `whisper_ext` were not built (CI only; the
+  `native-extensions.yml` workflow has never run). The Metal path (`gpu: true`) was not exercised; the test used the CPU.
+- The `native-pins.json` entry has no hash or size until a release exists; "Install Whisper" in the Transcription tab says "not published yet" until then.
+  The Android library was cross-built from a Mac, which needs two workarounds (`build.rs`, the script's stub archive) for whisper-rs-sys deciding its link
+  libraries from the build machine; CI builds Android on Linux.
+- whisper-rs 0.16's `set_abort_callback_safe` hands its trampoline a pointer of the wrong type (every run aborts), so the library uses the raw callback.
+- Transcribing the same file on two devices with different part counts converges but can mix tails (SPEC §18.10); transcribing again fixes it.
+- The minimal-pair lists (es 16/20/17, ja 17/16/12, ko 20/16) were written for M11 and have not been reviewed by native speakers; no recorded-audio set
+  (Japanese pitch accent) ships. Recording holds the PCM in memory until Stop (≤ 1.9 MB) and sends it once.
+- A native library that crashes ends the app; the next start shows "crashed the app during <method>; enable to try again". This was tested with a marker
+  file, not with a real crash of the app.
+- `THIRD-PARTY-NOTICES.md` was regenerated (`npm run notices`): symphonia, rubato and libloading are in it; the Whisper extension's own notices are in its package.
+
+Recordings made in the same millisecond now list newest first (the tie-break had made the recordings test fail intermittently).
+Committed 2026-12-25; step 8 is still to do.

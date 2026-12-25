@@ -62,6 +62,9 @@ export type Contributes = {
   lookupProviders: { id: string; title: string }[];
   screens: { id: string; title: string; icon?: string; entry: string }[];
   termActions: { id: string; title: string; command: string }[];
+  transcribers?: { id: string; title: string; languages: string[] }[];
+  cueActions?: { id: string; title: string; command: string }[];
+  minimalPairs?: { id: string; title: string; file: string }[];
   settings?: { properties?: Record<string, SettingSchema> } | null;
 };
 
@@ -96,6 +99,10 @@ export type ExtInfo = {
   enabled: boolean;
   languages: string[];
   settings: Record<string, unknown>;
+  /** Runs unsandboxed native code (SPEC §18.1). */
+  native: boolean;
+  /** Why a native extension may not run on this device yet (not confirmed here, or it crashed the app). */
+  blocked: string | null;
 };
 
 export type ProviderChoice = { capability: string; providers: string[]; chosen: string };

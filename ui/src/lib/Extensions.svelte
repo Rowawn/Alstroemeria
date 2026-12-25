@@ -16,6 +16,9 @@
   let expanded = $state<string | null>(null);
   let draft = $state<Record<string, unknown>>({});
   let pending = $state<{ file: File; info: PackageInfo } | null>(null);
+  // Native extensions need a second, explicit confirmation (SPEC §18.1).
+  let nativeSure = $state(false);
+  let allowing = $state("");
   let busy = $state(false);
   let uninstalling = $state("");
 
@@ -81,6 +84,13 @@
       else extHost.clearError(e.id);
     });
 
+  const allow = (e: ExtInfo) =>
+    act(async () => {
+      allowing = "";
+      extHost.clearError(e.id);
+      await api.allowNativeExtension(e.id);
+    }, `${e.name} allowed on this device`);
+
   const toggleLanguage = (e: ExtInfo, lang: string, on: boolean) => {
     const targets = languages.filter((l) => e.targets.includes("*") || e.targets.includes(l.id)).map((l) => l.id);
     const current = e.languages.length ? e.languages : targets;
@@ -117,6 +127,7 @@
     input.value = "";
     if (!file) return;
     try {
+      nativeSure = false;
       pending = { file, info: await api.inspectExtension(file) };
     } catch (e) {
       toast(`Can't install ${file.name}: ${e}`, "error");
@@ -131,7 +142,7 @@
       extHost.terminate(info.id);
       extHost.clearError(info.id);
       await api.installExtension(file);
-    }, `${info.name} installed`);
+    }, info.native ? `${info.name} installed. Restart the app before first use if it was already running: native code stays loaded until then.` : `${info.name} installed`);
   }
 
   async function move(id: string, dir: -1 | 1) {
@@ -156,7 +167,8 @@
     </select>
   </label>
   <label class="install">
-    <input type="file" accept=".alext,.zip" onchange={chooseFile} hidden />
+    <!-- No `accept`: Android's file picker greys out extensions it has no MIME type for (.alext). -->
+    <input type="file" onchange={chooseFile} hidden />
     <span class="btn">Install .alext…</span>
   </label>
 </div>
@@ -181,12 +193,23 @@
     {:else}
       <p>It asks for no special access: it can only work on text it is shown and use its own storage.</p>
     {/if}
-    <p class="muted small">
-      Extensions run in a sandbox without direct network or file access, but they are code you are choosing to run. Only
-      install ones you trust.
-    </p>
+    {#if pending.info.native}
+      <p class="danger">
+        <strong>This extension runs native code without a sandbox.</strong> It can read and change your files, use the
+        network and the microphone, like Alstroemeria itself. Install only if you trust {pending.info.author ?? "its author"}.
+      </p>
+      <label class="row">
+        <input type="checkbox" bind:checked={nativeSure} />
+        I trust {pending.info.author ?? "the author"} and want to run this native code
+      </label>
+    {:else}
+      <p class="muted small">
+        Extensions run in a sandbox without direct network or file access, but they are code you are choosing to run. Only
+        install ones you trust.
+      </p>
+    {/if}
     <div class="row">
-      <button class="primary" onclick={confirmInstall}>Install</button>
+      <button class="primary" onclick={confirmInstall} disabled={pending.info.native && !nativeSure}>Install</button>
       <button onclick={() => (pending = null)}>Cancel</button>
     </div>
   </div>
@@ -230,6 +253,7 @@
       <span class="tag">{e.kind}</span>
       <span class="tag">{e.source}</span>
       <span class="tag">{e.runtime}</span>
+      {#if e.native}<span class="tag native">native</span>{/if}
       <span class="grow"></span>
       <span class={`status ${st.tone}`}>{st.text}</span>
     </div>
@@ -243,6 +267,26 @@
       <ul class="perms">
         {#each e.permissions as p (p.id)}<li class:warn={p.warning}>{p.warning ? "⚠ " : ""}{p.text}</li>{/each}
       </ul>
+    {/if}
+    {#if e.native && e.blocked}
+      <div class="danger">
+        <p><strong>{e.blocked}.</strong></p>
+        {#if allowing === e.id}
+          <p>
+            This extension runs native code without a sandbox. It can read and change your files, use the network and the
+            microphone, like Alstroemeria itself. Install only if you trust {e.author ?? "its author"}.
+          </p>
+          <div class="row">
+            <button class="primary" onclick={() => allow(e)} disabled={busy}>I trust it: allow on this device</button>
+            <button onclick={() => (allowing = "")}>Cancel</button>
+          </div>
+        {:else}
+          <button onclick={() => (allowing = e.id)}>{e.blocked.startsWith("crashed") ? "Try again…" : "Allow on this device…"}</button>
+        {/if}
+      </div>
+    {/if}
+    {#if e.native && !e.enabled}
+      <p class="muted small">Native code stays loaded until the app restarts: disabling or uninstalling takes effect after restart.</p>
     {/if}
     {#if e.unsupported.length}
       <p class="muted small">Ignored in this version: {e.unsupported.join(", ")}.</p>
@@ -354,6 +398,18 @@
     border-radius: 10px;
     padding: 0 0.45rem;
     color: var(--muted);
+  }
+  .tag.native {
+    color: #fff;
+    background: #b3261e;
+    border-color: #b3261e;
+  }
+  .danger {
+    color: #b3261e;
+    border: 1px solid #b3261e;
+    border-radius: 8px;
+    padding: 0.4rem 0.6rem;
+    margin: 0.4rem 0;
   }
   .status {
     font-size: 0.85rem;
