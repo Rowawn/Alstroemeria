@@ -164,7 +164,7 @@
 <RecordOverlay />
 
 {#if screens.overlay && overlayExt}
-  <div class="overlay">
+  <div class="overlay" role="dialog" aria-label="Extension screen">
     <div class="row overlay-bar">
       <strong>{extScreens.find((s) => s.ext.id === screens.overlay!.extId && s.id === screens.overlay!.screenId)?.title}</strong>
       <button onclick={closeScreen} aria-label="Close">✕ Close</button>

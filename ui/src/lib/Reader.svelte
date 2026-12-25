@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick as rendered } from "svelte";
   import { sync, syncApi } from "./sync.svelte";
   import { api, mediaUrl, type Language, type PartView, type TermView, type Unit } from "./api";
   import { clock, cueAt, groupUnits, repeatTarget } from "./cues";
@@ -8,10 +8,12 @@
   import { hintStyle } from "./ext/render";
   import type { ExtInfo, LookupSection, ResolvedView, Token } from "./ext/types";
   import { cancel as cancelTranscribe, jobs as transcribing, transcribe, transcribersFor } from "./ext/transcribe.svelte";
-  import { toast } from "./notify.svelte";
+  import { dismiss, toast } from "./notify.svelte";
   import LangData from "./LangData.svelte";
   import { langdata, needsLangData } from "./langdata-state.svelte";
   import PanelHost from "./PanelHost.svelte";
+  import { actionFor, allowed, findWord, focusOf, growTo, nothingFound, repeats, scrollFor, type Dir, type Kind } from "./reader-keys";
+  import Shortcuts from "./Shortcuts.svelte";
   import TermEditor from "./TermEditor.svelte";
 
   let { partId, languages, onOpen, onBack }: {
@@ -30,6 +32,11 @@
   let langdataId = $state("");
   // Selection as source offsets so it survives a reload that regroups units into a multi-word term.
   let sel = $state<{ start: number; end: number } | null>(null);
+  // The end that stays and the end that moves when Shift and an arrow grow the selection, also as offsets.
+  let ends: { anchor: number; focus: number } | null = null;
+  let editor = $state<TermEditor>();
+  let passing = $state(false); // an arrow key is held down
+  let help = $state(false);
   let selGen = $state(0); // new editor instance per click/drag, not per extend
   let finishing = $state(false);
   let markKnown = $state(localStorage.getItem(MARK_KNOWN) === "yes");
@@ -112,6 +119,12 @@
     if (playing) raf = requestAnimationFrame(tick);
   }
 
+  /** A click on the player would leave Space and the arrows with it; reached with Tab, it keeps them. */
+  function letGo(e: FocusEvent) {
+    const p = e.currentTarget as HTMLElement;
+    if (!p.matches(":focus-visible")) p.blur();
+  }
+
   function onPlay() {
     playing = true;
     playedAt = Date.now();
@@ -168,7 +181,9 @@
   });
 
   let loadGen = 0;
-  async function load() {
+  let loading: Promise<void> = Promise.resolve();
+  const load = () => (loading = reload());
+  async function reload() {
     const gen = ++loadGen;
     try {
       const v = await api.partView(partId);
@@ -330,9 +345,12 @@
     while (hi > lo && !units[hi].isWord) hi--;
     if (!units[lo].isWord) return;
     sel = { start: units[lo].start, end: units[hi].end };
+    ends = from <= to ? { anchor: units[lo].start, focus: units[hi].start } : { anchor: units[hi].start, focus: units[lo].start };
+    detached = null;
   }
 
   function onPointerUp(e: MouseEvent) {
+    passing = false;
     const s = window.getSelection();
     if (s && !s.isCollapsed && s.anchorNode && s.focusNode) {
       const a = unitIndex(s.anchorNode);
@@ -352,12 +370,124 @@
     if (side === "left") {
       let i = range.lo - 1;
       while (i >= 0 && !units[i].isWord) i--;
-      if (i >= 0 && units[i].sentence === units[range.lo].sentence) pick(i, range.hi, false);
+      if (i >= 0 && units[i].sentence === units[range.lo].sentence) pick(range.hi, i, false);
     } else {
       let i = range.hi + 1;
       while (i < units.length && !units[i].isWord) i++;
       if (i < units.length && units[i].sentence === units[range.hi].sentence) pick(range.lo, i, false);
     }
+  }
+
+  function closeWord() {
+    sel = null;
+    detached = null;
+  }
+
+  // Keyboard shortcuts (SPEC §8.4). What each key means is in reader-keys.ts.
+  let textEl = $state<HTMLElement>();
+  let playerEl = $state<HTMLElement>();
+  let sideEl = $state<HTMLElement>();
+
+  function onKey(e: KeyboardEvent) {
+    const a = actionFor(e);
+    if (!a || !view || e.defaultPrevented || document.fullscreenElement) return;
+    if (help && a.do === "help") {
+      e.preventDefault();
+      help = false;
+      return;
+    }
+    if (document.querySelector('dialog[open], [role="dialog"]')) return;
+    const at = e.target as HTMLElement;
+    const focus = focusOf(at);
+    if (!allowed(a, focus)) return;
+    if (a.do === "play" && !player) return; // the page scrolls
+    if ((a.do === "status" || a.do === "edit") && !editor) return;
+    e.preventDefault();
+    if (e.repeat && !repeats(a)) return;
+    if (a.do === "step") go(a.dir, a.kind, e.repeat);
+    else if (a.do === "grow") grow(a.dir, e.repeat);
+    else if (a.do === "status") void setStatus(a.status);
+    else if (a.do === "edit") editor?.editTranslation();
+    else if (a.do === "help") help = true;
+    else if (a.do === "play") {
+      if (player!.paused) void player!.play().catch(() => {});
+      else player!.pause();
+    } else if (focus === "field") at.blur();
+    else closeWord();
+  }
+
+  /** Why a key did nothing: one message at a time, gone once a key works again. */
+  let said = -1;
+  const say = (message: string) => (dismiss(said), (said = toast(message)));
+
+  /** Statuses set by key that the text doesn't show yet, so that N and L don't stop at the same word again. */
+  const marked = new Map<string, number>();
+  const statusOf = (u: Unit) => marked.get(u.key ?? "") ?? u.status ?? 0;
+
+  async function setStatus(s: number) {
+    const key = range?.lo === range?.hi ? units[range?.lo ?? -1]?.key : null;
+    if (key) marked.set(key, s);
+    await editor?.setStatus(s);
+    for (let l; l !== loading; ) await (l = loading);
+    if (key && marked.get(key) === s) marked.delete(key);
+  }
+
+  const unitAt = (offset: number) => units.findIndex((u) => u.end > offset);
+  const elementOf = (i: number) => textEl?.querySelector<HTMLElement>(`[data-i="${i}"]`);
+
+  /** The part of the window where text can be read: below the player, above a word window docked at the bottom. */
+  function readable() {
+    const top = Math.max(0, playerEl?.getBoundingClientRect().bottom ?? 0);
+    const side = sideEl && getComputedStyle(sideEl);
+    // It grows as the word loads, so count its full height.
+    const covered = side?.position === "fixed" ? parseFloat(side.maxHeight) || sideEl!.offsetHeight : 0;
+    return { top, bottom: innerHeight - covered };
+  }
+
+  /** Where to start with no word open: at the word that was open last if it is on screen, else at the edge of the screen. */
+  function startFrom(dir: Dir): number {
+    const { top, bottom } = readable();
+    const seen = (i: number) => {
+      const r = elementOf(i)?.getBoundingClientRect();
+      return !!r && r.bottom > top && r.top < bottom;
+    };
+    const last = ends ? unitAt(ends.focus) : -1;
+    if (last >= 0 && seen(last)) return last + dir;
+    let i = findWord(units, dir > 0 ? 0 : units.length - 1, dir);
+    while (i >= 0 && !seen(i)) i = findWord(units, i + dir, dir);
+    return i >= 0 ? i : dir > 0 ? 0 : units.length - 1;
+  }
+
+  function go(dir: Dir, kind: Kind, held: boolean) {
+    if (!units.some((u) => u.isWord)) return;
+    const from = range ? (dir > 0 ? range.hi + 1 : range.lo - 1) : startFrom(dir);
+    const i = findWord(units, from, dir, kind, statusOf);
+    if (i < 0) {
+      const back = range ? (dir > 0 ? range.lo - 1 : range.hi + 1) : from - dir;
+      return say(nothingFound(kind, dir, findWord(units, back, -dir as Dir, kind, statusOf) >= 0));
+    }
+    dismiss(said);
+    passing = held;
+    pick(i, i);
+    void reveal(i);
+  }
+
+  function grow(dir: Dir, held: boolean) {
+    if (!range || !ends) return go(dir, "word", held);
+    const [anchor, focus] = [unitAt(ends.anchor), unitAt(ends.focus)];
+    const i = growTo(units, anchor, focus, dir);
+    if (i < 0) return say("A phrase stays within its sentence");
+    dismiss(said);
+    passing = held;
+    pick(anchor, i, false);
+    void reveal(i);
+  }
+
+  async function reveal(i: number) {
+    await rendered(); // opening the word window can move the text
+    const { top, bottom } = readable();
+    const box = elementOf(i)?.getBoundingClientRect();
+    if (box) window.scrollBy(0, scrollFor(box, top, bottom));
   }
 
   async function saved() {
@@ -469,6 +599,9 @@
     `w s${u.status}${range && i >= range.lo && i <= range.hi ? " sel" : ""}`;
 </script>
 
+<svelte:window onkeydown={onKey} />
+{#if help}<Shortcuts onClose={() => (help = false)} />{/if}
+
 {#if error}
   <p class="error">{error}</p>
   <button onclick={onBack}>Back</button>
@@ -492,6 +625,7 @@
             >{panel.title}</button
           >
         {/each}
+        <button class="keys" title="Keyboard shortcuts (?)" onclick={() => (help = true)}>⌨ Shortcuts</button>
       </div>
 
       {#snippet unitView(u: Unit, i: number)}{#if u.isWord}{@const h = hints[i]}<span
@@ -506,7 +640,7 @@
           >{:else}<span class="nw" data-i={i}>{u.text}</span>{/if}{/snippet}
 
       {#if view.media}
-        <div class="player">
+        <div class="player" bind:this={playerEl}>
           {#if !view.media.present}
             <p class="error">
               {view.media.onDevice ? `On ${view.media.onDevice}, not downloaded.` : "This file is on another paired device and hasn't been downloaded here."}
@@ -522,6 +656,7 @@
                 controls
                 playsinline
                 preload="metadata"
+                onfocus={letGo}
                 onplay={onPlay}
                 onpause={onPause}
                 onended={onPause}
@@ -536,6 +671,7 @@
                 src={mediaUrl(view.media.hash)}
                 controls
                 preload="metadata"
+                onfocus={letGo}
                 onplay={onPlay}
                 onpause={onPause}
                 onended={onPause}
@@ -588,7 +724,7 @@
       {/if}
 
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="text" class:cued={!!cues} class:cjk={language?.spaceless} lang={language?.id} dir={view.rtl ? "rtl" : "ltr"} onmouseup={onPointerUp}>
+      <div class="text" class:cued={!!cues} class:cjk={language?.spaceless} lang={language?.id} bind:this={textEl} dir={view.rtl ? "rtl" : "ltr"} onmouseup={onPointerUp}>
         {#if cues}
           {#each cues as c, k}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -626,12 +762,14 @@
     </div>
 
     {#if (sel && range && language) || detached || openPanelRef}
-      <div class="side">
+      <div class="side" bind:this={sideEl}>
         {#if sel && range && language}
           {#key selGen}
             <aside class="editor">
               <TermEditor
+                bind:this={editor}
                 {language}
+                {passing}
                 text={selectedText}
                 {scanText}
                 {lookupSections}
@@ -639,7 +777,7 @@
                 commands={commandsFor("term")}
                 onCommand={(c) => runCommand(c, "term")}
                 onSaved={saved}
-                onClose={() => (sel = null)}
+                onClose={closeWord}
                 onExtend={extend}
               />
             </aside>
@@ -648,13 +786,14 @@
           {#key selGen}
             <aside class="editor">
               <TermEditor
+                bind:this={editor}
                 {language}
                 text={detached.text}
                 sentence=""
                 commands={[]}
                 onCommand={() => {}}
                 onSaved={saved}
-                onClose={() => (detached = null)}
+                onClose={closeWord}
                 onExtend={() => {}}
               />
             </aside>
@@ -788,6 +927,12 @@
   }
   .bar {
     justify-content: space-between;
+  }
+  /* No keyboard to speak of. */
+  @media (max-width: 899px), (hover: none) {
+    .keys {
+      display: none;
+    }
   }
   .badge {
     font-size: 0.6em;

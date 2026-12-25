@@ -1,5 +1,10 @@
+<script lang="ts" module>
+  /** Saves run one after another, and opening a word waits for them, so moving on quickly never shows or saves old values. */
+  let queue: Promise<unknown> = Promise.resolve();
+</script>
+
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { toast } from "./notify.svelte";
   import { api, lookupHref, STATUSES, statusLabel, type DictResult, type Language, type ScanResult, type TermView } from "./api";
   import type { LookupSection } from "./ext/types";
@@ -7,12 +12,14 @@
   import PitchGraph from "./PitchGraph.svelte";
   import { sameTerm, withParent, withSense } from "./words";
 
-  let { language, text, sentence, scanText = "", lookupSections, commands, onCommand, onSaved, onClose, onExtend }: {
+  let { language, text, sentence, scanText = "", passing = false, lookupSections, commands, onCommand, onSaved, onClose, onExtend }: {
     language: Language;
     text: string;
     sentence: string;
     /** Text from the selection's start to the end of its sentence, for conjugation-aware lookup (SPEC §16.6). */
     scanText?: string;
+    /** An arrow key is held down: look the word up only if the user stays on it. */
+    passing?: boolean;
     /** Sections from lookup providers (SPEC §16.8), asked for once the term is open. */
     lookupSections?: (tv: TermView) => Promise<LookupSection[]>;
     /** `term`-context commands contributed by extensions (SPEC §6.9.7). */
@@ -27,6 +34,9 @@
   let scan = $state<ScanResult[]>([]);
   let sections = $state<LookupSection[]>([]);
   let openGen = 0;
+  /** The word shown isn't loaded yet: until then the fields still hold the word before it, or nothing. */
+  let loading = $state(true);
+  let opening: Promise<TermView | null> = Promise.resolve(null);
   let status = $state(0);
   let translation = $state("");
   let notes = $state("");
@@ -44,25 +54,41 @@
     const t = text;
     const first = loaded === "";
     const gen = ++openGen;
-    api
-      .openTerm(language.id, t, first)
+    loading = true;
+    opening = open(language.id, t, first, untrack(() => passing), gen);
+    opening
       .then((v) => {
-        if (gen !== openGen) return; // the selection changed again before this answer came
+        if (!v || closed || gen !== openGen) return; // the selection changed again before this answer came
         tv = v;
-        status = v.term?.status ?? 0;
-        translation = v.term?.translation ?? "";
-        notes = v.term?.notes ?? "";
-        parents = v.term?.parents.map((p) => p.text) ?? [];
+        ({ status, translation, notes, parents } = stored(v));
         proposed = v.proposedParent ?? "";
-        if (proposed) parents = [proposed];
+        loading = false;
         error = "";
         saveState = "";
         lookupSections?.(v)
           .then((s) => gen === openGen && (sections = s))
           .catch(() => gen === openGen && (sections = []));
       })
-      .catch((e) => gen === openGen && (error = String(e)));
+      .catch((e) => gen === openGen && ((error = String(e)), (saveState = "")));
     loaded = t;
+  });
+
+  async function open(lang: string, t: string, log: boolean, wait: boolean, gen: number) {
+    const before = queue; // taken first: a save of this word may join the queue meanwhile, and that one waits for this
+    if (wait) {
+      await new Promise((r) => setTimeout(r, 150));
+      if ((closed || gen !== openGen) && !saves) return null;
+    }
+    await before;
+    return api.openTerm(lang, t, log);
+  }
+
+  /** What the fields hold when a word is opened. */
+  const stored = (v: TermView) => ({
+    status: v.term?.status ?? 0,
+    translation: v.term?.translation ?? "",
+    notes: v.term?.notes ?? "",
+    parents: v.proposedParent ? [v.proposedParent] : (v.term?.parents.map((p) => p.text) ?? []),
   });
 
   $effect(() => {
@@ -91,23 +117,31 @@
 
   /** Returns whether it was saved and is still the word shown. */
   async function save(patchStatus?: number): Promise<boolean> {
-    if (!tv) return false;
-    const word = tv;
+    if (error && !tv) return false; // it could not be opened
     const n = ++saves;
+    const [lang, asked, gen, early] = [language.id, text, openGen, loading ? opening : null];
     // The user may open another word, or extend this one, before the answer comes.
-    const here = () => !closed && tv === word;
-    if (newParent.trim()) addParent();
+    const here = () => !closed && gen === openGen;
+    if (!early && newParent.trim()) addParent();
     const at = edits;
+    let word = tv;
+    let fields = { status, translation, notes, parents };
     error = "";
     saveState = "saving";
     try {
-      const t = await api.saveTerm(
-        language.id,
-        word.text,
-        { status: patchStatus ?? status, translation, notes },
-        parents,
-        [word.key, word.wordCount],
-      );
+      const saving = queue.then(async () => {
+        if (early) {
+          // A key can come before the word is loaded: save that word with what it has, not what the fields show.
+          word = await early;
+          if (word) fields = stored(word);
+        }
+        if (!word) return null;
+        const { parents: ps, ...patch } = fields;
+        return api.saveTerm(lang, word.text, { ...patch, status: patchStatus ?? patch.status }, ps, [word.key, word.wordCount]);
+      });
+      queue = saving.catch(() => {});
+      const t = await saving;
+      if (!t) return false;
       onSaved();
       if (!here()) return false;
       if (n === saves) {
@@ -117,7 +151,7 @@
       }
       return true;
     } catch (e) {
-      if (!here()) toast(`“${word.text}” was not saved: ${e}`, "error");
+      if (!here()) toast(`“${word?.text ?? asked}” was not saved: ${e}`, "error");
       else {
         if (n === saves) saveState = "";
         error = `Not saved: ${e}`;
@@ -125,6 +159,14 @@
       return false;
     }
   }
+
+  /** For the keyboard: the same as clicking a status button. */
+  export const setStatus = (s: number) => save(s);
+  export function editTranslation() {
+    field?.focus();
+    field?.setSelectionRange(translation.length, translation.length);
+  }
+  let field = $state<HTMLTextAreaElement>();
 
   /** Run an extension's command on the saved word, and show what it changed: "Add to review" can fill the translation. */
   async function run(c: (typeof commands)[number]) {
@@ -180,11 +222,11 @@
 
 <label>
   Translation
-  <textarea rows="2" bind:value={translation} oninput={edited}></textarea>
+  <textarea rows="2" bind:this={field} readonly={loading} bind:value={translation} oninput={edited}></textarea>
 </label>
 <label>
   Notes
-  <textarea rows="2" bind:value={notes} oninput={edited}></textarea>
+  <textarea rows="2" readonly={loading} bind:value={notes} oninput={edited}></textarea>
 </label>
 <div>
   Parents

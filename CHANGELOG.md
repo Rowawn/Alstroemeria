@@ -7,6 +7,9 @@ their own versions.
 ## [Unreleased]
 
 ### Added
+- Keyboard shortcuts in the reader: arrows move between words and, with Shift, select a phrase; N and L go to the next new word or word
+  being learned; 1-5, K and X set the status; E edits the translation; Space plays and pauses; Esc closes the word. Press ? or
+  "Shortcuts" for the list.
 - Forms of a word share one review card: adding *hablaron* and *hablé* gives one card for *hablar*, with example sentences
   using either. When you add, change or remove a word's parent, its card and review history go along.
 - "Add to review" fills in an empty translation with the first sense of your first dictionary, and says which. It never changes
@@ -31,6 +34,7 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- A status picked just after extending a selection could be saved for the shorter one.
 - Review cards show example sentences from your library; until now only mined ones appeared.
 - A review no longer lowers a word you had marked higher than its card, and marking one form of a word as known no longer stops
   the review of its other forms.

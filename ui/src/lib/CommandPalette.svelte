@@ -70,7 +70,7 @@
       return;
     }
     if (!open) return;
-    if (e.key === "Escape") open = false;
+    if (e.key === "Escape") (e.preventDefault(), (open = false));
     else if (e.key === "ArrowDown") (e.preventDefault(), (cursor = Math.min(cursor + 1, shown.length - 1)));
     else if (e.key === "ArrowUp") (e.preventDefault(), (cursor = Math.max(cursor - 1, 0)));
     else if (e.key === "Enter" && shown[cursor]) run(shown[cursor]);

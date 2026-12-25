@@ -686,6 +686,33 @@ that has started) is highlighted; a cue row's play button, or a click on its bla
 word still opens the term editor. Previous/next cue, playback speed, and **repeat sentence** (a cue is the unit; it loops until
 turned off) are provided. Leaving or finishing a part logs `media.listen` (§4.3) with the seconds actually played.
 
+### 8.4 Reader keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| ← / → | Previous / next word |
+| Shift + ← / → | Grow the selection into a phrase; going back shrinks it |
+| N / Shift+N | Next / previous new word |
+| L / Shift+L | Next / previous word being learned (status 1–5) |
+| 1–5, K, X | Set status, mark known, ignore |
+| E | Edit the translation (Esc leaves the field and keeps the text) |
+| Space | Play / pause; without audio it scrolls |
+| Esc | Close the word window |
+| ? | List the shortcuts (also the Shortcuts button, on wide windows) |
+
+`ui/src/lib/reader-keys.ts` decides what a key means and which word is next, as pure functions; `Reader.svelte` carries it out.
+
+- Nothing happens in a field (except Esc), while anything with `role="dialog"` or a native `<dialog>` is open, in full screen, or with
+  Cmd, Ctrl or Alt. New dialogs need one of the two. A handler that uses a key itself calls `preventDefault`. A focused button keeps
+  Space and Enter; a player or slider reached with Tab also keeps the arrows.
+- With no word open, a step starts at the word that was open last if it is on screen, otherwise at the first word on screen (going
+  back: the last one). Steps stop at both ends of the part and say so.
+- A saved phrase is one step. A phrase grows only within its sentence, because the reader doesn't recognise one across sentences (§5.3).
+- A status key is the same as its button. Saves run one after another, and opening a word waits for them; a key pressed before a word is
+  loaded saves that word, with the proposed parent (§7). Moving on discards unsaved typing, as a click on another word does.
+- While an arrow is held, a word is looked up, and `term.lookup` logged, only if the selection rests on it.
+- Extensions cannot register keys; their commands are in the palette (§6.9.7).
+
 ## 9. LAN sync (M6)
 
 Paired devices on the same network exchange changes directly. There is no server and no account.

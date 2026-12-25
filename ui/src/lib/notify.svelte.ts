@@ -5,10 +5,11 @@ export type Toast = { id: number; message: string; kind: "info" | "error"; actio
 export const toasts = $state<Toast[]>([]);
 let next = 1;
 
-export function toast(message: string, kind: "info" | "error" = "info", action?: ToastAction) {
+export function toast(message: string, kind: "info" | "error" = "info", action?: ToastAction): number {
   const id = next++;
   toasts.push({ id, message, kind, action });
   setTimeout(() => dismiss(id), action ? 15000 : kind === "error" ? 9000 : 4000);
+  return id;
 }
 
 export function dismiss(id: number) {
