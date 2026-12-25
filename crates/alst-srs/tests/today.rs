@@ -171,7 +171,10 @@ fn large_library() {
         let all = t.elapsed();
         let t = Instant::now();
         alst_srs::sched::due_count(s.read_conn(), "es", now(), 0).unwrap();
-        println!("{what}: overview of {n} works {all:.1?}, due count {:.1?}", t.elapsed());
+        let due = t.elapsed();
+        let t = Instant::now();
+        alst_srs::today::works(s, "es").unwrap();
+        println!("{what}: overview of {n} works {all:.1?}, due count {due:.1?}, works for the Library {:.1?}", t.elapsed());
     };
     if !path.exists() {
         let mut s = Store::open(&path).unwrap();

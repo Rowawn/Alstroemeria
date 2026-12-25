@@ -2,16 +2,20 @@
   import { listen } from "@tauri-apps/api/event";
   import { untrack } from "svelte";
   import { api, type HomeOverview, type HomeWork, type Language } from "./api";
-  import Cover, { kindOf } from "./Cover.svelte";
+  import { adding } from "./adding.svelte";
+  import Cover from "./Cover.svelte";
   import { due } from "./due.svelte";
   import type { ScreenPlaces } from "./ext/places";
   import { openPlace } from "./ext/screens.svelte";
   import Icon from "./Icon.svelte";
+  import { kindOf } from "./kinds";
+  import { caption, share, size, where } from "./library";
   import { options } from "./options.svelte";
   import * as plans from "./plan";
   import { applyQuiet, readMuted, type Muted } from "./quiet";
   import { route } from "./route.svelte";
   import { sync } from "./sync.svelte";
+  import Tile from "./Tile.svelte";
   import Week from "./Week.svelte";
 
   let { language, places, onOpen }: { language: Language; places: ScreenPlaces | null; onOpen: (partId: string) => void } = $props();
@@ -90,10 +94,6 @@
       { title: "Waiting on the shelf", works: waiting },
     ].filter((r) => r.works.length);
   });
-  const share = (w: HomeWork) => Math.round((100 * w.wordsBefore) / Math.max(1, w.words));
-  const words = (w: HomeWork) => (w.words ? `${plans.about(w.words).toLocaleString("en")} words` : "");
-  const where = (w: HomeWork) => [plans.partName(w), w.words ? `${share(w)}% read` : ""].filter(Boolean).join(" · ");
-
   // The lines the learner stopped at and the new words of the part take a look into the text, so they come after the rest.
   let glance = $state.raw<{ part: string; text: string; newWords: number } | null>(null);
   $effect(() => {
@@ -154,7 +154,7 @@
       <div>
         <h2 lang={id} title={top.title}>{top.title}</h2>
         <p class="muted small">
-          {[fresh ? [kindOf(top.kind).name, words(top)].filter(Boolean).join(" · ") : where(top), lines ? `${lines.newWords.toLocaleString("en")} new ${lines.newWords === 1 ? "word" : "words"}` : ""].filter(Boolean).join(" · ")}
+          {[fresh ? [kindOf(top.kind).name, size(top)].filter(Boolean).join(" · ") : where(top), lines ? `${lines.newWords.toLocaleString("en")} new ${lines.newWords === 1 ? "word" : "words"}` : ""].filter(Boolean).join(" · ")}
         </p>
         {#if top.words}<blockquote lang={id}>{lines?.text ?? ""}</blockquote>{/if}
         <button class="primary big" onclick={() => onOpen(top.partId)}>{fresh ? "Open" : "Continue"}</button>
@@ -168,7 +168,7 @@
         <button class="primary" onclick={() => route.open("library")}>Open Library</button>
       {:else}
         <p class="grow">There is nothing in {language.name} yet. Add a text, a book, an article, or audio or video with subtitles.</p>
-        <button class="primary" onclick={() => route.open("library")}>Add something</button>
+        <button class="primary" onclick={() => { route.open("library"); adding.open = true; }}>Add something</button>
       {/if}
     </section>
   {/if}
@@ -235,11 +235,7 @@
       <ul>
         {#each row.works as w (w.id)}
           <li>
-            <button class="tile" title={w.title} onclick={() => onOpen(w.partId)}>
-              <Cover title={w.title} kind={w.kind} language={id} />
-              <span class="small muted">{(w.readAt === null ? words(w) : where(w)) || "\u00a0"}</span>
-              {#if w.readAt !== null && w.words}<span class="bar" aria-hidden="true"><i style:width="{share(w)}%"></i></span>{/if}
-            </button>
+            <Tile title={w.title} kind={w.kind} language={id} lines={[caption(w)]} share={w.readAt !== null && w.words ? share(w) : null} onOpen={() => onOpen(w.partId)} />
           </li>
         {/each}
       </ul>
@@ -310,23 +306,6 @@
   .head h2 {
     margin: 0 var(--sp-3) 0 0;
     font-size: var(--t-m);
-  }
-  .seg {
-    display: inline-flex;
-    border: 1px solid var(--ctl-line);
-    border-radius: var(--r-ctl);
-    overflow: hidden;
-  }
-  .seg button {
-    border: 0;
-    border-radius: 0;
-    padding: 0 var(--sp-3);
-  }
-  .seg button + button {
-    border-left: 1px solid var(--ctl-line);
-  }
-  .seg button:focus-visible {
-    outline-offset: -3px;
   }
   .quiet-switch {
     display: flex;
@@ -435,41 +414,6 @@
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: var(--sp-4);
-  }
-  .tile {
-    display: block;
-    width: 100%;
-    height: auto;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: none;
-    text-align: left;
-    white-space: normal;
-  }
-  .tile:hover:not(:disabled) {
-    background: none;
-    opacity: 0.9;
-  }
-  .tile > .small {
-    display: block;
-    margin-top: var(--sp-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .bar {
-    display: block;
-    height: 3px;
-    margin-top: var(--sp-1);
-    border-radius: 2px;
-    background: var(--border);
-  }
-  .bar i {
-    display: block;
-    height: 100%;
-    border-radius: 2px;
-    background: var(--muted);
   }
   @media (max-width: 760px) {
     .continue {

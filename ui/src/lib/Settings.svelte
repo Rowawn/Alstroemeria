@@ -40,7 +40,7 @@
     {
       title: "App",
       rows: [
-        { id: "appearance", title: "Appearance", icon: "settings", text: "Menu position" },
+        { id: "appearance", title: "Appearance", icon: "settings", text: "Menu position, Library view" },
         { id: "devices", title: "Devices", icon: "sync", ...syncRow() },
         { id: "extensions", title: "Extensions", icon: "puzzle", text: "Install, turn on or off, options" },
         { id: "export", title: "Export", icon: "out", text: "Words for Anki" },

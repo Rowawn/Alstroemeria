@@ -18,6 +18,11 @@
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
     article: '<path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h4"/>',
     book: '<path d="M5 4h12a2 2 0 012 2v14H7a2 2 0 01-2-2zM5 18a2 2 0 012-2h12"/>',
+    text: '<path d="M4 6h16M4 11h16M4 16h9"/>',
+    more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/>',
+    list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+    grid: '<rect x="4" y="4" width="6.5" height="7"/><rect x="13.5" y="4" width="6.5" height="7"/><rect x="4" y="14" width="6.5" height="6"/><rect x="13.5" y="14" width="6.5" height="6"/>',
+    box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/>',
     podcast: '<path d="M4 13a8 8 0 0116 0"/><rect x="3" y="13" width="4" height="7" rx="1.5"/><rect x="17" y="13" width="4" height="7" rx="1.5"/>',
     video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/>',
   };

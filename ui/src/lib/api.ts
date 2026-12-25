@@ -364,6 +364,7 @@ export const api = {
     invoke<MetaResult[]>("dict_meta", { language, term, reading: reading ?? null, mode }),
   /** How many cards Review would ask right now in a language, cards of decks without a language included. */
   reviewDue: (language: string) => invoke<number>("review_due", { language, tz: tz() }),
+  libraryWorks: (language: string) => placeSaved.then(() => invoke<HomeWork[]>("library_works", { language })),
   home: (language: string) =>
     Promise.all([placeSaved, listenLogged]).then(() => invoke<HomeOverview>("home_overview", { language, tz: tz() })),
   glance: (partId: string, offset: number) => invoke<{ text: string; newWords: number }>("part_glance", { partId, offset }),

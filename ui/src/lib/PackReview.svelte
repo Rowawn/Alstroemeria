@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { api, type PackOpened, type PackProgress } from "./api";
+  import { kindOf } from "./kinds";
   import LangData from "./LangData.svelte";
   import { errorText, needsLangData } from "./langdata-state.svelte";
   import { Review, selectable, statusLabel } from "./pack-review.svelte";
@@ -83,7 +84,7 @@
           <span class="main">
             <strong>{i.title}</strong>
             <span class="muted">
-              {i.kind}{i.domain ? ` · ${i.domain}` : ""}{i.license ? ` · ${i.license}` : ""}{i.words ? ` · ~${i.words} words` : ""}{i.minutes ? ` · ${minutes(i.minutes)}` : ""}{i.transcript ? " · transcript" : ""}
+              {kindOf(i.kind).name}{i.domain ? ` · ${i.domain}` : ""}{i.license ? ` · ${i.license}` : ""}{i.words ? ` · ~${i.words} words` : ""}{i.minutes ? ` · ${minutes(i.minutes)}` : ""}{i.transcript ? " · transcript" : ""}
             </span>
             {#if statusLabel(i)}<span class="note" class:warn={i.status === "license-warning"}>{statusLabel(i)}</span>{/if}
           </span>

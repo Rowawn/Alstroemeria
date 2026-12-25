@@ -5,6 +5,7 @@ const SPEC = {
   menu: { key: "option.menu", values: ["top", "side"], initial: "top" },
   /** How the Library shows its items. */
   libraryView: { key: "option.libraryView", values: ["list", "covers"], initial: "list" },
+  librarySort: { key: "option.librarySort", values: ["opened", "added", "title", "short"], initial: "opened" },
   /** No sound or microphone: Home plans without them and Review is muted (`quiet.ts`). It lasts until switched off. */
   quiet: { key: "option.quiet", values: ["off", "on"], initial: "off" },
 } as const;
@@ -22,6 +23,7 @@ function read<K extends keyof Options>(name: K): Options[K] {
 class OptionStore {
   menu = $state(read("menu"));
   libraryView = $state(read("libraryView"));
+  librarySort = $state(read("librarySort"));
   quiet = $state(read("quiet"));
   /** The language the learner picked, or null if they never did. The one in use is `activeLanguage`. */
   language = $state<string | null>(localStorage.getItem(LANGUAGE));

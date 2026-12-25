@@ -111,7 +111,8 @@ struct Outline {
     timed: bool,
 }
 
-fn works(store: &Store, language: &str) -> Result<Vec<HomeWork>> {
+/// The works of a language, newest first, with the learner's place in each. The Library shows them too (SPEC §3.3).
+pub fn works(store: &Store, language: &str) -> Result<Vec<HomeWork>> {
     let conn = store.read_conn();
     let mut parts: HashMap<String, Vec<Outline>> = HashMap::new();
     let mut stmt = conn.prepare(

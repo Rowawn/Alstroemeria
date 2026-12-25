@@ -79,7 +79,7 @@ text last read, else of the newest item, else the first installed. An open text 
 the pack's language, so that its items show.
 
 **Options per device** (`options.svelte.ts`, `localStorage`, never synced, since a phone and a computer differ): the active language,
-`menu` (`top`, `side`), `libraryView` (`list`, `covers`), `quiet` (`off`, `on`, §3.2).
+`menu` (`top`, `side`), `libraryView` (`list`, `covers`), `librarySort` (§3.3), `quiet` (`off`, `on`, §3.2).
 
 **Where the learner is** (`route.svelte.ts`) lives in the browser history: place, section of Settings, open part, extension screen on top.
 Android's Back goes one step back, and leaves the app only from the first one. Going to the next part is not a step, so Back
@@ -133,6 +133,23 @@ recorded, and the chart says so.
 **Quiet** lasts until it is switched off, for all languages. It plans no listening or shadowing (adding meanings instead) and mutes Review by writing `"quiet"`
 to the mute of the extension behind Review (`storage.local`, key `audio.muted`, §11.9). Switching it off clears only that value, so a mute the learner
 set stays. Turning the sound on in Review ends Quiet.
+
+### 3.3 The Library (M12)
+
+The works of the active language, as a **list** (default; grouped In progress, Not started, Finished) or as **covers**, chosen in the Library or in
+Settings → Appearance. Covers and their lines are `Tile.svelte`, which Home uses too. What each `kind` of work (§4.2) is called and its colour and icon are in
+`kinds.ts`.
+
+**Data:** `list_works`, and `library_works(language)` with the learner's place in each work (`alst_srs::today::works`, as in §3.2; it never tokenizes). 300 works
+with 5,000 parts take about 32 ms (release build). Searching, filtering and sorting happen in the UI (`library.ts`, pure). A work whose parts have not arrived from
+another device is shown but can't be opened.
+
+- **Search** looks for every word typed in title and author, without case or accents. **Filters:** type, progress, and pack when there are any (§10.3).
+  **Sort:** last opened (default), last added, title, shortest first (no known length goes last). The sort is remembered per device. Search and filters
+  last until the language changes, something is added, or the app closes, so that a new start never hides anything; so does the place in the list on return from the reader.
+- **Opening** goes to the learner's place. A finished work in several parts shows its parts instead (`Parts.svelte`: all parts, the learner's place marked).
+- **"…" on each item:** Parts, Rename, Delete (§4.5). **Add** opens a window with every way to add (§8, §10), into the active language. An
+  import goes on when that window is closed, and says when it is done or failed.
 
 ## 4. Data model
 
@@ -1124,7 +1141,7 @@ Migration `0006_packs.sql`: synced table `packs (id, created_at, deleted, title,
 description, created_by, version_at, manifest json)` and `works.pack_item TEXT`. The library can filter
 by pack and shows a pack's description and attributions.
 
-Packs open from the Library ("Import pack…", file picker), from a dropped file, and on desktop as the
+Packs open from the Library (Add → Pack, file picker), from a dropped file, and on desktop as the
 `.alpack` file association.
 
 ### 10.4 Attribution
@@ -2000,7 +2017,7 @@ an unrelated one ~0); rhythm = 100 × (½ path straightness + ½ speaking-time r
 - `contributes.transcribers` needs `media:read` (checked when the manifest is read). `transcribe` and `cancelTranscribe` are worker hooks; the
   `transcribe` call has no timeout and a failure does **not** mark the extension errored (the user's Cancel is a rejection too). `alst.progress`
   reports against the `job` the hook received. The UI keeps jobs by media hash (`ui/src/lib/ext/transcribe.svelte.ts`); the reader shows the
-  Transcribe row for a part with present audio and no text, the library a "transcribing…" tag.
+  Transcribe row for a part with present audio and no text, the library the note "Transcribing…".
 - `alst-pack::sources::Env::set_transcript` cleans the cues (whitespace folded, empty ones dropped, sorted), groups them with `alst-text`'s
   `into_parts(…, 5000)` and calls `alst-core::store::set_transcript(work_id, media_hash, parts)`: the grouping stays out of `alst-core`
   (which cannot depend on `alst-text`), so the store takes built parts. New parts take the place of the old ones in the work's order
@@ -2008,7 +2025,7 @@ an unrelated one ~0); rhythm = 100 × (½ path straightness + ½ speaking-time r
   clock, so text and timing never come from two devices. Known gap: two devices that transcribe the same file with *different part counts*
   converge, but the result can mix the newer device's parts with the other device's extra tail; transcribing again replaces all of them.
 - `alst.audio.duration({media})` (needs `media:read`) was added for libraries that report progress; `host->call` reaches `audio.*` too.
-- Audio-only imports: a file with no subtitles (Library → Audio / video, subtitle optional), a direct media URL without a transcript URL and a podcast
+- Audio-only imports: a file with no subtitles (Library → Add → Audio or video, subtitle optional), a direct media URL without a transcript URL and a podcast
   episode without a transcript in its feed become one part with `media_hash`, empty text and no timing.
 
 **Whisper (built).**

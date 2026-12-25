@@ -115,6 +115,68 @@ button:disabled {
   cursor: default;
 }
 
+/* Only an icon in it. */
+button.icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--ctl-h);
+  padding: 0;
+}
+/* Two or three choices side by side, as one control. */
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--ctl-line);
+  border-radius: var(--r-ctl);
+  overflow: hidden;
+}
+.seg button {
+  border: 0;
+  border-radius: 0;
+}
+.seg button + button {
+  border-left: 1px solid var(--ctl-line);
+}
+.seg button:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Labels above their fields. */
+.form,
+.form label {
+  display: flex;
+  flex-direction: column;
+}
+.form {
+  gap: var(--sp-3);
+}
+.form label {
+  gap: var(--sp-1);
+}
+.form p {
+  margin: 0;
+}
+.form > .primary {
+  align-self: flex-start;
+}
+
+/* ---- Dialogs ---- */
+dialog {
+  padding: 0;
+  width: min(28rem, calc(100vw - 2 * var(--sp-4)));
+  max-height: calc(100dvh - 2 * var(--sp-5));
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-box);
+  box-shadow: var(--shadow);
+}
+dialog::backdrop {
+  background: var(--shade);
+}
+
 /* ---- Text ---- */
 .muted {
   color: var(--muted);
@@ -127,6 +189,9 @@ button:disabled {
 }
 
 /* ---- Layout ---- */
+.end {
+  justify-content: flex-end;
+}
 .row {
   display: flex;
   gap: var(--sp-2);

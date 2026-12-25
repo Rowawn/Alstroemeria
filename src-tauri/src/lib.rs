@@ -271,6 +271,12 @@ fn home_overview(state: State<AppState>, language: String, tz: i64) -> Res<alst_
     alst_srs::today::overview(&*state.store()?, &language, sync::now_ms(), tz).map_err(err)
 }
 
+/// The works of a language with the learner's place in each, for the Library (SPEC §3.3).
+#[tauri::command(async)]
+fn library_works(state: State<AppState>, language: String) -> Res<Vec<alst_srs::today::HomeWork>> {
+    alst_srs::today::works(&*state.store()?, &language).map_err(err)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Glance {
@@ -814,6 +820,7 @@ pub fn run() {
             review_due,
             home_overview,
             part_glance,
+            library_works,
             create_work,
             import_epub,
             import_url,

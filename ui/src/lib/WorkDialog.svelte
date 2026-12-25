@@ -48,7 +48,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog {@attach show} aria-labelledby="work-dialog" onclose={onClose} onclick={(e) => e.target === e.currentTarget && el.close()}>
-  <div class="box">
+  <div class="body">
     {#if action === "rename"}
       <form onsubmit={rename}>
         <h3 id="work-dialog">Rename</h3>
@@ -69,25 +69,14 @@
       {#if error}<p class="error">{error}</p>{/if}
       <div class="row end">
         <button onclick={() => el.close()}>Cancel</button>
-        <button class="primary" disabled={busy || !info} onclick={() => run(() => api.deleteWork(work.id), `Deleted “${work.title}”`)}>Delete</button>
+        <button class="danger" disabled={busy || !info} onclick={() => run(() => api.deleteWork(work.id), `Deleted “${work.title}”`)}>Delete</button>
       </div>
     {/if}
   </div>
 </dialog>
 
 <style>
-  dialog {
-    padding: 0;
-    width: min(28rem, calc(100vw - 2rem));
-    color: inherit;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-  }
-  dialog::backdrop {
-    background: rgb(0 0 0 / 0.4);
-  }
-  .box {
+  .body {
     padding: 1rem;
     overflow-wrap: anywhere;
   }
@@ -99,7 +88,6 @@
     box-sizing: border-box;
   }
   .end {
-    justify-content: flex-end;
     margin-top: 0.8rem;
   }
 </style>

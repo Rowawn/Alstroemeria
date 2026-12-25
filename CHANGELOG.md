@@ -12,6 +12,8 @@ their own versions.
 - Home: continue where you left off, with a plan for the 5, 15 or 30 minutes you have: reviews, reading, listening, shadowing. Each step says
   what it is, how much and about how long, starts with one click, can be swapped (Change) or taken first (Do this now), and is ticked off
   when you have done it. Below are covers of what you started or haven't opened yet, and your last seven days.
+- The Library shows your items as a list or as covers (also in Settings → Appearance), with search by title and author, filters by type and
+  progress, and sorting. Books and other works in parts list their parts and mark where you are. All ways to add something are behind one Add button.
 - Quiet, on Home: a plan without listening or speaking, and Review without sound on this device.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.

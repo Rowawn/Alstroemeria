@@ -136,7 +136,7 @@
 {#if languages && language}
   <Nav {languages} language={active} />
 {/if}
-<main class:reading={!!now.reading} class:full={!now.reading && (place === "review" || place === "practice")}>
+<main class:reading={!!now.reading} class:wide={place === "library" && !now.reading && options.libraryView === "covers"} class:full={!now.reading && (place === "review" || place === "practice")}>
   <UpdateBanner />
   {#if error}
     <p class="error" role="alert">{error}</p>
@@ -221,6 +221,9 @@
   }
   main.reading {
     --width: 920px;
+  }
+  main.wide {
+    --width: 1080px;
   }
   main.full {
     padding-top: var(--sp-2);
