@@ -293,6 +293,9 @@ pub(crate) fn host_call(app: &tauri::AppHandle, state: &AppState, ext_id: &str, 
 
 // ---- alstext:// ------------------------------------------------------------------------------
 
+/// The app's colours, light and dark, for extension documents.
+const THEME: &str = include_str!("../../ui/src/theme.css");
+
 /// CSP for extension documents (panels). They can't reach the network, the app, or each other.
 const PANEL_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' alstext: http://alstext.localhost; \
 style-src 'unsafe-inline' alstext: http://alstext.localhost; img-src data: alstext: http://alstext.localhost alstmedia: http://alstmedia.localhost; \
@@ -339,7 +342,8 @@ pub fn serve(ctx: UriSchemeContext<'_, Wry>, request: HttpRequest<Vec<u8>>) -> R
         return respond(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", vec![], false);
     };
     match reg.read_file(&id, &path) {
-        Ok((bytes, mime)) => respond(StatusCode::OK, mime, bytes, mime.starts_with("text/html")),
+        Ok((bytes, mime)) if mime.starts_with("text/html") => respond(StatusCode::OK, mime, alst_ext::page::with_theme(&bytes, THEME), true),
+        Ok((bytes, mime)) => respond(StatusCode::OK, mime, bytes, false),
         Err(e) => respond(StatusCode::NOT_FOUND, "text/plain", e.to_string().into_bytes(), false),
     }
 }

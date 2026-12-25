@@ -20,8 +20,12 @@
   const screen = $derived(ext.contributes.screens.find((s) => s.id === screenId));
   const src = $derived(screen ? extUrl(ext.id, screen.entry) : "");
 
+  // Hidden until its page is there: browsers paint an empty frame white, whatever the theme.
+  let shown = $state(false);
   const post = (msg: unknown) => frame?.contentWindow?.postMessage(msg, "*");
   const sendOpen = () => post({ type: "alst-event", name: "open", payload });
+
+  const sendTheme = () => post({ type: "alst-theme", cssVariables: themeVariables(), mediaBase: mediaUrl("").replace(/\/$/, "") });
 
   async function onMessage(e: MessageEvent) {
     if (!frame || e.source !== frame.contentWindow) return;
@@ -29,7 +33,8 @@
     if (!m || typeof m !== "object") return;
     if (m.type === "alst-ready") {
       ready = true;
-      post({ type: "alst-theme", cssVariables: themeVariables(), mediaBase: mediaUrl("").replace(/\/$/, "") });
+      sendTheme();
+      shown = true;
       if (payload != null) sendOpen();
       return;
     }
@@ -46,8 +51,13 @@
   }
 
   onMount(() => {
+    const dark = matchMedia("(prefers-color-scheme: dark)");
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    dark.addEventListener("change", sendTheme);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      dark.removeEventListener("change", sendTheme);
+    };
   });
 
   $effect(() => {
@@ -57,18 +67,29 @@
 </script>
 
 {#if screen}
-  <iframe bind:this={frame} title={screen.title} {src} sandbox="allow-scripts" allow="autoplay"></iframe>
+  <div class="frame"><iframe bind:this={frame} title={screen.title} {src} class:shown onload={() => (shown = true)} sandbox="allow-scripts" allow="autoplay"></iframe></div>
 {:else}
   <p class="error">Screen '{screenId}' not found.</p>
 {/if}
 
 <style>
-  iframe {
-    width: 100%;
+  .frame {
+    display: grid;
     height: calc(100dvh - 5.5rem);
     min-height: 24rem;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--panel);
+    overflow: hidden;
+  }
+  iframe {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: none;
+    visibility: hidden;
+  }
+  iframe.shown {
+    visibility: visible;
   }
 </style>

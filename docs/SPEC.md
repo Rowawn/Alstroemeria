@@ -522,7 +522,11 @@ Rendered in `<iframe sandbox="allow-scripts">` from `alstext://`. The panel uses
 `sdk/panel.js` (MIT) to `postMessage` to the host, which relays to the extension's worker
 (`onPanelMessage`) or to permitted `alst.*` calls. On load the panel
 posts `{type:"alst-ready"}` and the host answers `{type:"alst-theme", cssVariables}` so panels match light/dark
-mode. Panel→host calls are `{type:"alst-call", id, method, params}` (`panel.message` goes to `onPanelMessage`,
+mode. That message arrives only after the page's scripts ran, so the shell also puts the app's theme (`ui/src/theme.css`)
+at the top of every extension HTML page it serves, in a cascade layer that the page's own styles override; it also sets
+`iframe { color-scheme: normal }`, because browsers paint a new frame opaque white when its colour scheme differs from its
+page's. The host keeps the frame hidden until the page is ready (`alst-ready`, or `load` for a page without the SDK).
+Panel→host calls are `{type:"alst-call", id, method, params}` (`panel.message` goes to `onPanelMessage`,
 anything else is a permitted `alst.*` call tagged with the panel's extension) answered by `{type:"alst-result", id,
 result|error}`; the host also sends `{type:"alst-event", name:"refresh"}` when the reader's data changed. The host
 identifies the iframe by `event.source` (its origin is opaque).

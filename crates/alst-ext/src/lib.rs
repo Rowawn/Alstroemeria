@@ -8,6 +8,7 @@ pub mod install;
 pub mod manifest;
 pub mod native;
 pub mod net;
+pub mod page;
 pub mod perm;
 pub mod pins;
 pub mod recordings;
