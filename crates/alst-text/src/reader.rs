@@ -110,6 +110,12 @@ fn is_space(t: &Token) -> bool {
     !t.is_word && t.text.chars().all(char::is_whitespace)
 }
 
+/// The words the reader shows as New, once each: those without a term, and those whose term has status 0.
+pub fn new_words(units: &[Unit]) -> Vec<&Unit> {
+    let mut seen = std::collections::HashSet::new();
+    units.iter().filter(|u| u.is_word && u.status.unwrap_or(0) == 0 && u.key.as_ref().is_some_and(|k| seen.insert(k))).collect()
+}
+
 /// Turn tokenized sentences into units, greedily matching multi-word terms and attaching term state.
 pub fn build_units(sentences: &[Vec<Token>], matcher: &Matcher, terms: &HashMap<String, TermState>) -> Vec<Unit> {
     let mut units = Vec::new();

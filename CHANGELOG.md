@@ -45,6 +45,9 @@ their own versions.
   the import when you leave the tab and come back.
 - Deleting a large dictionary no longer blocks the app: it disappears at once and is cleared away in the background.
 - The dictionary form of a word is found in the next dictionary when the first one lists the word only under an idiom.
+- "Mark remaining new words as known" also marks words that are saved but still New, such as a dictionary form that was only saved as a parent;
+  before, they stayed New for ever. Undo makes them New again.
+- Undoing a review also gives the word's forms back the status each had, instead of one level for all.
 - "Open in reader" on a review card goes to the sentence instead of the beginning of the text.
 - A status picked just after extending a selection could be saved for the shorter one.
 - Review cards show example sentences from your library; until now only mined ones appeared.

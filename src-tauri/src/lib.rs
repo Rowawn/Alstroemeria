@@ -482,7 +482,7 @@ struct Finished {
     undo: Option<String>,
 }
 
-/// Mark a part as read; optionally set its still-unknown words to "well known" (99).
+/// Mark a part as read; optionally set the words it shows as New to "well known" (99).
 #[tauri::command(async)]
 fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, mark_known: bool, duration_ms: i64) -> Res<Finished> {
     let mut store = state.store()?;
@@ -490,14 +490,9 @@ fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, m
     let work = store.get_work(&part.work_id).map_err(err)?;
     let lang = state.lang(&work.language)?;
     let units = units_for(&store, &lang, &part.id, &part.text)?;
-    let mut seen = HashSet::new();
-    let unknown: Vec<(String, String, i64)> = units
-        .iter()
-        .filter(|u| u.is_word && u.term_id.is_none())
-        .filter_map(|u| {
-            let key = u.key.clone()?;
-            seen.insert(key.clone()).then(|| (squash(&u.text), key, u.word_count as i64))
-        })
+    let unknown: Vec<(String, String, i64)> = alst_text::reader::new_words(&units)
+        .into_iter()
+        .filter_map(|u| Some((squash(&u.text), u.key.clone()?, u.word_count as i64)))
         .collect();
     let words = units.iter().map(|u| u.word_count.max(usize::from(u.is_word))).sum::<usize>();
     let payload = serde_json::json!({
@@ -508,7 +503,7 @@ fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, m
     store.emit_event("part.read", Some(&work.language), Some(("part", &part_id)), &payload).map_err(err)?;
     // Which known concepts the part exposed the reader to (SPEC §11.6); no effect on scheduling.
     alst_srs::concept::emit_exposure(&mut store, &part_id, &alst_ext::srs_api::LangSeg(Some(&lang))).map_err(err)?;
-    let created = if mark_known && !unknown.is_empty() { Some(store.create_terms(&work.language, &unknown, 99).map_err(err)?) } else { None };
+    let created = if mark_known && !unknown.is_empty() { Some(store.mark_new_terms(&work.language, &unknown, 99).map_err(err)?) } else { None };
     store.finish_position(&part_id).map_err(err)?;
     state.forward_events(&app, &store);
     Ok(Finished { marked: created.map_or(0, |c| c.count), undo: created.map(|c| c.stamp.to_string()) })
@@ -518,7 +513,7 @@ fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, m
 #[tauri::command(async)]
 fn undo_finish(app: tauri::AppHandle, state: State<AppState>, undo: String) -> Res<usize> {
     let mut store = state.store()?;
-    let restored = store.undo_create_terms(undo.parse().map_err(err)?).map_err(err)?;
+    let restored = store.undo_mark_new(undo.parse().map_err(err)?).map_err(err)?;
     state.forward_events(&app, &store);
     Ok(restored)
 }

@@ -430,3 +430,44 @@ fn the_same_rule_holds_a_word_back_and_shows_its_meaning() {
     }
     assert_eq!(held(&s), Vec::<String>::new());
 }
+
+#[test]
+fn undoing_a_review_gives_each_form_the_status_it_had() {
+    let mut s = new();
+    let forms: Vec<String> = [("hablar", 1), ("hablaron", 4), ("hablé", 2), ("habló", 99)].map(|(w, st)| save(&mut s, w, st, "x")).to_vec();
+    for f in &forms[1..] {
+        parent(&mut s, f, &["hablar"], &NoDictionary);
+    }
+    let card = add(&mut s, &forms[0], &NoDictionary);
+    let all = |s: &Store| forms.iter().map(|f| status(s, f)).collect::<Vec<_>>();
+    review(&mut s, &card, Rating::Easy, 0);
+    let first = all(&s);
+    review(&mut s, &card, Rating::Easy, 30);
+    assert_eq!(all(&s), [5, 5, 5, 99]);
+    // One after the other, back to the start.
+    assert!(concept::undo_answer(&mut s, &card).unwrap());
+    assert_eq!(all(&s), first);
+    assert!(concept::undo_answer(&mut s, &card).unwrap());
+    assert_eq!(all(&s), [1, 4, 2, 99]);
+    // What the user changed after the review stays, also when the review had changed it.
+    review(&mut s, &card, Rating::Easy, 0);
+    review(&mut s, &card, Rating::Easy, 30);
+    save(&mut s, "hablar", 3, "x");
+    save(&mut s, "hablaron", 99, "x");
+    assert!(concept::undo_answer(&mut s, &card).unwrap());
+    assert_eq!(all(&s), [3, 99, first[2], 99]);
+}
+
+#[test]
+fn a_review_from_before_statuses_were_noted_still_undoes() {
+    let mut s = new();
+    let forms: Vec<String> = [("hablar", 1), ("hablaron", 5)].map(|(w, st)| save(&mut s, w, st, "x")).to_vec();
+    parent(&mut s, &forms[1], &["hablar"], &NoDictionary);
+    let card = add(&mut s, &forms[0], &NoDictionary);
+    review(&mut s, &card, Rating::Good, 0);
+    let level = status(&s, &forms[0]);
+    replay::answer(&mut s, &card, Rating::Easy, 500, None, T0 + 30 * DAY, 0).unwrap(); // the event as it was
+    save(&mut s, "hablar", 5, "x");
+    assert!(concept::undo_answer(&mut s, &card).unwrap());
+    assert_eq!((status(&s, &forms[0]), status(&s, &forms[1])), (level, level));
+}

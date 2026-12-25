@@ -211,6 +211,21 @@ pub fn answer(
     now: i64,
     tz_offset_min: i64,
 ) -> Result<Answered> {
+    answer_noting(store, card_id, rating, duration_ms, example, now, tz_offset_min, None)
+}
+
+/// `answer`, with the statuses the word's forms have before it (`{term_id: status}`), for `concept::undo_answer`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn answer_noting(
+    store: &mut Store,
+    card_id: &str,
+    rating: Rating,
+    duration_ms: i64,
+    example: Option<(&str, i64)>,
+    now: i64,
+    tz_offset_min: i64,
+    statuses: Option<Value>,
+) -> Result<Answered> {
     let card = card_row(store, card_id)?.ok_or_else(|| Error::Invalid(format!("no card {card_id}")))?;
     let policy = sched::policy_for(&card.deck_kind);
     let mut payload = json!({
@@ -225,17 +240,24 @@ pub fn answer(
     if let Some((part, start)) = example {
         payload["example"] = json!({"part_id": part, "start": start});
     }
+    if let Some(s) = statuses {
+        payload["statuses"] = s;
+    }
     let review_id = store.emit_event_id("review", card.language.as_deref(), Some(("card", card_id)), &payload)?;
     replay_with_heirs(store, &[card_id.to_string()])?;
     let state = card_row(store, card_id)?.map(|c| state_of(&c.cache)).unwrap_or_default();
     Ok(Answered { review_id, state })
 }
 
+/// The card's most recent answer that wasn't undone.
+pub(crate) fn last_review(store: &Store, card_id: &str) -> Result<Option<CardEvent>> {
+    Ok(ordered(history(store, card_id)?).into_iter().rfind(|e| e.ty == "review"))
+}
+
 /// Undo the card's most recent answer by appending a `review.undo` event. Returns false if there is none.
 pub fn undo(store: &mut Store, card_id: &str) -> Result<bool> {
     let Some(card) = card_row(store, card_id)? else { return Ok(false) };
-    let reviews: Vec<CardEvent> = ordered(history(store, card_id)?).into_iter().filter(|e| e.ty == "review").collect();
-    let Some(last) = reviews.last() else { return Ok(false) };
+    let Some(last) = last_review(store, card_id)? else { return Ok(false) };
     store.emit_event_id("review.undo", card.language.as_deref(), Some(("card", card_id)), &json!({"review_id": last.id}))?;
     replay_with_heirs(store, &[card_id.to_string()])?;
     Ok(true)

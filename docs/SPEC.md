@@ -126,7 +126,7 @@ Append-only, never updated. It records what happened, so future modules (statist
 
 | type | payload |
 |---|---|
-| `term.status` | `{from, to}`; undoing "mark remaining new words as known" writes `{from: 99, to: 0}` for each word taken back (M12) |
+| `term.status` | `{from, to}`; undoing "mark remaining new words as known" writes `{from: 99, to: 0}` for each word taken back (M12). "New" is what the reader shows as New: a word without a term or with status 0 (a dictionary form saved as a parent, a word from a pack). Undo returns each to that, except terms changed since |
 | `term.lookup` | `{source: "popup"|"dict", dict_id}` |
 | `part.read` | `{words_read, unknown_count, duration_ms}` |
 | `media.listen` | `{part_id, seconds}` |
@@ -1191,12 +1191,15 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
 ### 11.6 Reviews, history and sync
 
 - Each answer appends an event `review` (§4.3) with payload
-  `{card_id, rating, duration_ms, example?: {part_id, start}, policy, before: {queue, s, d, due}}`.
+  `{card_id, rating, duration_ms, example?: {part_id, start}, policy, before: {queue, s, d, due}, statuses?: {term_id: status}}`.
+  `statuses` (M12) are those of the word's forms at 1–5 before the answer.
   The card's scheduling columns are a cache of replaying its review events in `(hlc, site_id)` order.
 - After a sync brings review events for a card, the store replays that card's history and rewrites its
   columns. Two devices that review the same card offline both keep their reviews and end up with the
   same state. A property test covers this.
-- Undo (last answer only) appends an `review.undo` event naming the review; replay skips undone reviews.
+- Undo (last answer only) appends an `review.undo` event naming the review; replay skips undone reviews. Undo also gives each form in
+  `statuses` the status it had, unless something other than that review changed it since; for an event without `statuses`, the forms follow
+  the restored level (§11.7).
 - Reading emits `exposure` events `{concept_ids, part_id}` when a part is marked read, for later use.
   They do not affect scheduling in M9.
 
@@ -1209,7 +1212,7 @@ Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
   together, except (M12, ADR 0001) those marked known or ignored, those still New (a dictionary form that is only a parent), and those
   the user marked higher than the card was before or after the answer.
 - **`linked` only:** marking a word Well-known (99) or Ignored (98) suspends its cards once no other form of it is at 1–5;
-  moving one back to 1–5 unsuspends them. In `reviews-only`, manual status changes never touch cards.
+  moving one back to 1–5 or New unsuspends them. In `reviews-only`, manual status changes never touch cards.
 
 ### 11.8 Anki files
 

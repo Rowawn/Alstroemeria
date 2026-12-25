@@ -111,3 +111,15 @@ fn unit_token_ranges_tile_the_token_list() {
     assert_eq!(next, tokens.len());
     assert!(units.iter().any(|u| u.word_count > 1), "fixture has a multi-word unit");
 }
+
+#[test]
+fn new_words_are_all_the_reader_shows_as_new_once_each() {
+    let lang = lang("es");
+    let state = |id: &str, status| TermState { id: id.into(), status };
+    let terms: HashMap<String, TermState> = [("casa", state("1", 0)), ("gato", state("2", 3)), ("perro", state("3", 99))].map(|(k, v)| (k.to_string(), v)).into();
+    let units = build_units(&lang.tokenize("Casa, gato y casa. El perro."), &lang.matcher([]), &terms);
+    let words: Vec<&str> = alst_text::reader::new_words(&units).iter().filter_map(|u| u.key.as_deref()).collect();
+    assert_eq!(words, ["casa", "y", "el"]);
+    let shown: std::collections::HashSet<_> = units.iter().filter(|u| u.status == Some(0)).filter_map(|u| u.key.as_deref()).collect();
+    assert_eq!(shown.len(), words.len());
+}

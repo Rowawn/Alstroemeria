@@ -467,17 +467,68 @@ fn move_statuses(store: &mut Store, cid: &str, before: i64) -> Result<()> {
     Ok(())
 }
 
-/// Take back a card's last answer; the statuses follow the restored level.
+/// Take back a card's last answer, and what it did to the statuses of the word's forms. Answers from before M12 didn't note
+/// those: there the statuses follow the restored level.
 pub fn undo_answer(store: &mut Store, card_id: &str) -> Result<bool> {
     let Some(cid) = concept_of_card(store, card_id)? else { return replay::undo(store, card_id) };
     let before = card_level(store, &cid)?;
+    let last = replay::last_review(store, card_id)?;
     let undone = replay::undo(store, card_id)?;
-    move_statuses(store, &cid, before)?;
+    match last.as_ref().and_then(|e| Some((e.hlc, e.payload.get("statuses")?.as_object()?))) {
+        Some((hlc, statuses)) => {
+            for (term, was) in statuses {
+                if let Some(was) = was.as_i64() {
+                    restore_status(store, term, was, hlc)?;
+                }
+            }
+        }
+        None => move_statuses(store, &cid, before)?,
+    }
     Ok(undone)
 }
 
+/// Give a term the status it had before the review at `hlc`, if that review is the only thing that changed it since.
+fn restore_status(store: &mut Store, term_id: &str, was: i64, hlc: i64) -> Result<()> {
+    let mut since: Vec<(i64, i64)> = vec![];
+    {
+        let mut stmt = store.read_conn().prepare_cached(
+            "SELECT json_extract(payload, '$.from'), json_extract(payload, '$.to') FROM events
+             WHERE subject_type = 'term' AND subject_id = ?1 AND type = 'term.status' AND hlc > ?2 ORDER BY hlc, site_id, id",
+        )?;
+        let mut rows = stmt.query(params![term_id, hlc])?;
+        while let Some(r) = rows.next()? {
+            let (from, to): (i64, i64) = (r.get(0)?, r.get(1)?);
+            // A change that was taken back, as by the undo of a later answer, is no change.
+            if since.last() == Some(&(to, from)) {
+                since.pop();
+            } else {
+                since.push((from, to));
+            }
+        }
+    }
+    let term: Option<(String, String, String, i64, i64)> = store
+        .read_conn()
+        .query_row("SELECT language, text, text_lc, word_count, status FROM terms WHERE id = ?1 AND deleted = 0", [term_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?;
+    if let Some((lang, text, lc, wc, now)) = term
+        && since == [(was, now)]
+    {
+        store.save_term(&lang, &text, &lc, wc, &TermPatch { status: Some(was), ..Default::default() })?;
+    }
+    Ok(())
+}
+
+/// The forms an answer can move, as `{term_id: status}`.
+fn statuses_of(store: &Store, cid: &str) -> Result<serde_json::Value> {
+    let mut stmt = store.read_conn().prepare("SELECT id, status FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status BETWEEN 1 AND 5")?;
+    let rows = stmt.query_map([cid], |r| Ok((r.get::<_, String>(0)?, json!(r.get::<_, i64>(1)?))))?;
+    Ok(serde_json::Value::Object(rows.collect::<std::result::Result<_, _>>()?))
+}
+
 /// Reaction to a term's status change made on this device (SPEC §11.5, §11.7): in `linked` mode, 98/99 suspends the
-/// concept's cards (suspended = 2, "by status") once no other form of it is being learned, and 1-5 releases those; in `automatic` creation mode a term that moves
+/// concept's cards (suspended = 2, "by status") once no other form of it is being learned, and 0-5 releases those (0: a word marked known by mistake is New again); in `automatic` creation mode a term that moves
 /// to 1-5 gets its cards. Cards the user suspended by hand (suspended = 1) are never touched.
 pub fn handle_status_change(store: &mut Store, term_id: &str, to: i64, words: &dyn Words) -> Result<()> {
     let s = settings(store)?;
@@ -487,7 +538,7 @@ pub fn handle_status_change(store: &mut Store, term_id: &str, to: i64, words: &d
         let learning: i64 = store.read_conn().query_row("SELECT count(*) FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status BETWEEN 1 AND 5", [&cid], |r| r.get(0))?;
         let change = match to {
             98 | 99 if learning == 0 => Some((0, 2)),
-            1..=5 => Some((2, 0)),
+            0..=5 => Some((2, 0)),
             _ => None,
         };
         if let Some((from, set)) = change {
@@ -542,7 +593,8 @@ pub fn answer_card(
 ) -> Result<Answered> {
     let cid = concept_of_card(store, card_id)?;
     let before = cid.as_ref().map_or(Ok(0), |c| card_level(store, c))?;
-    let a = replay::answer(store, card_id, rating, duration_ms, example, now, tz_offset_min)?;
+    let statuses = cid.as_ref().map(|c| statuses_of(store, c)).transpose()?;
+    let a = replay::answer_noting(store, card_id, rating, duration_ms, example, now, tz_offset_min, statuses)?;
     if let Some(cid) = cid {
         if let Some((part, start)) = example {
             pool::mark_shown(store, &cid, part, start, now)?;

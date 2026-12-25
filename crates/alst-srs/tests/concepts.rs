@@ -211,6 +211,12 @@ fn linked_mode_suspends_on_known_or_ignored_and_restores_but_reviews_only_does_n
         s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
         concept::handle_status_change(&mut s, &id, 3, &NoDictionary).unwrap();
         assert_eq!(susp(&s), 0, "{mode}");
+        // New again after being marked known, as when "mark remaining new words" is undone.
+        s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(99), ..Default::default() }).unwrap();
+        concept::handle_status_change(&mut s, &id, 99, &NoDictionary).unwrap();
+        s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(0), ..Default::default() }).unwrap();
+        concept::handle_status_change(&mut s, &id, 0, &NoDictionary).unwrap();
+        assert_eq!(susp(&s), 0, "{mode}");
         // A card the user suspended by hand stays suspended when the word moves to 1-5.
         s.srs_update("cards", &card, &[("suspended", i(1))]).unwrap();
         concept::handle_status_change(&mut s, &id, 4, &NoDictionary).unwrap();

@@ -249,13 +249,13 @@ pub struct PartInfo {
 /// Valid term statuses (SPEC §4.2).
 pub const STATUSES: [i64; 8] = [0, 1, 2, 3, 4, 5, 98, 99];
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TermRef {
     pub id: String,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Term {
     pub id: String,
@@ -376,9 +376,9 @@ pub fn term_id(language: &str, text_lc: &str) -> String {
     derive_id("terms", &[language, text_lc])
 }
 
-/// What `create_terms` did. `stamp` identifies the batch for `undo_create_terms`.
+/// What `mark_new_terms` did. `stamp` identifies the batch for `undo_mark_new`.
 #[derive(Debug, Clone, Copy)]
-pub struct CreatedTerms {
+pub struct MarkedTerms {
     pub count: usize,
     pub stamp: u64,
 }
@@ -898,13 +898,14 @@ impl Store {
         let stamp = self.clock.tick(hlc::wall_ms());
         let site = self.site_id.clone();
         let tx = self.conn.transaction()?;
-        let id = upsert_term(&tx, &site, stamp, language, text, text_lc, word_count, patch, false)?;
+        let id = upsert_term(&tx, &site, stamp, language, text, text_lc, word_count, patch)?;
         tx.commit()?;
         self.term_by_id(&id)
     }
 
-    /// Create any missing terms with `status` (existing terms are left alone).
-    pub fn create_terms(&mut self, language: &str, items: &[(String, String, i64)], status: i64) -> Result<CreatedTerms> {
+    /// Give `status` to every one of these words that is New: one without a term gets one, and one whose term has status 0 (a
+    /// dictionary form saved as a parent, say) is changed. Others are left alone.
+    pub fn mark_new_terms(&mut self, language: &str, items: &[(String, String, i64)], status: i64) -> Result<MarkedTerms> {
         let patch = TermPatch { status: Some(status), ..Default::default() };
         validate_patch(&patch)?;
         let stamp = self.clock.tick(hlc::wall_ms());
@@ -912,35 +913,40 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut count = 0;
         for (text, text_lc, wc) in items {
-            if find_term(&tx, language, text_lc)?.is_none() {
-                upsert_term(&tx, &site, stamp, language, text, text_lc, *wc, &patch, true)?;
+            let now: Option<i64> = tx
+                .query_row("SELECT status FROM terms WHERE language = ?1 AND text_lc = ?2 AND deleted = 0", params![language, text_lc], |r| r.get(0))
+                .optional()?;
+            if now.unwrap_or(0) == 0 {
+                upsert_term(&tx, &site, stamp, language, text, text_lc, *wc, &patch)?;
                 count += 1;
             }
         }
         tx.commit()?;
-        Ok(CreatedTerms { count, stamp })
+        Ok(MarkedTerms { count, stamp })
     }
 
-    /// Take back a `create_terms`, given its `stamp`: tombstones the terms it created, except those changed since (any
-    /// column, or a parent link from or to the term). Returns how many it removed; a second call removes none.
-    pub fn undo_create_terms(&mut self, created_stamp: u64) -> Result<usize> {
+    /// Take back a `mark_new_terms`, given its `stamp`: tombstones the terms it created and makes the others New again, except
+    /// those changed since (any column, or a parent link from or to the term). Returns how many; a second call undoes none.
+    pub fn undo_mark_new(&mut self, marked_stamp: u64) -> Result<usize> {
         let stamp = self.clock.tick(hlc::wall_ms());
         let site = self.site_id.clone();
         let tx = self.conn.transaction()?;
-        // Only creating a term writes its `created_at`, and every write has its own stamp.
-        let terms: Vec<(String, String, i64)> = tx
+        // Every write has its own stamp, and only creating a term writes its `created_at`.
+        let terms: Vec<(String, String, i64, bool)> = tx
             .prepare(
-                "SELECT t.id, t.language, t.status FROM _changes made JOIN terms t ON t.id = made.row_id
-                 WHERE made.hlc = ?1 AND made.site_id = ?2 AND made.tbl = 'terms' AND made.col = 'created_at' AND t.deleted = 0
+                "SELECT t.id, t.language, t.status, made.row_id IS NOT NULL FROM _changes st JOIN terms t ON t.id = st.row_id
+                 LEFT JOIN _changes made ON made.tbl = 'terms' AND made.row_id = t.id AND made.col = 'created_at' AND made.hlc = ?1 AND made.site_id = ?2
+                 WHERE st.hlc = ?1 AND st.site_id = ?2 AND st.tbl = 'terms' AND st.col = 'status' AND t.deleted = 0
                    AND NOT EXISTS (SELECT 1 FROM _changes c WHERE c.tbl = 'terms' AND c.row_id = t.id
-                                   AND (c.hlc > ?1 OR (c.site_id <> ?2 AND c.hlc <> ?1)))
+                                   AND (c.hlc > ?1 OR (made.row_id IS NOT NULL AND c.site_id <> ?2 AND c.hlc <> ?1)))
                    AND NOT EXISTS (SELECT 1 FROM term_parents p JOIN _changes c ON c.tbl = 'term_parents' AND c.row_id = p.id
                                    WHERE (p.term_id = t.id OR p.parent_id = t.id) AND p.deleted = 0 AND c.hlc > ?1)",
             )?
-            .query_map(params![created_stamp as i64, site], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map(params![marked_stamp as i64, site], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        for (id, language, status) in &terms {
-            update_cols(&tx, "terms", id, &[("deleted", 1.into())], stamp, &site)?;
+        for (id, language, status, created) in &terms {
+            let back = if *created { ("deleted", 1.into()) } else { ("status", 0.into()) };
+            update_cols(&tx, "terms", id, &[back], stamp, &site)?;
             let payload = serde_json::json!({ "from": status, "to": 0 });
             insert_event(&tx, &site, stamp, "term.status", Some(language), Some(("term", id)), &payload)?;
         }
@@ -1660,7 +1666,7 @@ impl Store {
             match find_term(&tx, language, &it.text_lc)? {
                 None => {
                     let patch = TermPatch { status: Some(0), translation: some(&it.translation), reading: some(&it.reading), notes: some(&it.notes), lemma: None };
-                    upsert_term(&tx, &site, stamp, language, &it.text, &it.text_lc, it.word_count, &patch, true)?;
+                    upsert_term(&tx, &site, stamp, language, &it.text, &it.text_lc, it.word_count, &patch)?;
                     c.new += 1;
                 }
                 Some(id) => {
@@ -1766,7 +1772,6 @@ fn upsert_term(
     text_lc: &str,
     word_count: i64,
     patch: &TermPatch,
-    create_only: bool,
 ) -> Result<String> {
     let opt = |v: &Option<String>| -> Value { v.clone().map_or(Value::Null, Value::Text) };
     match find_term(tx, language, text_lc)? {
@@ -1804,9 +1809,6 @@ fn upsert_term(
             Ok(id)
         }
         Some(id) => {
-            if create_only {
-                return Ok(id);
-            }
             let (status, translation, reading, notes, lemma): (i64, Option<String>, Option<String>, Option<String>, Option<String>) =
                 tx.query_row("SELECT status, translation, reading, notes, lemma FROM terms WHERE id = ?1", [&id], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -2098,27 +2100,27 @@ mod tests {
     }
 
     #[test]
-    fn create_terms_skips_existing_and_logs_events() {
+    fn marking_new_words_skips_those_with_a_status_and_logs_events() {
         let mut s = Store::open_in_memory().unwrap();
         s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
         let items: Vec<(String, String, i64)> =
             ["uno", "dos", "tres"].iter().map(|w| (w.to_string(), w.to_string(), 1)).collect();
-        assert_eq!(s.create_terms("es", &items, 99).unwrap().count, 2);
+        assert_eq!(s.mark_new_terms("es", &items, 99).unwrap().count, 2);
         let by: std::collections::HashMap<_, _> = s.term_states("es").unwrap().into_iter().map(|t| (t.text_lc, t.status)).collect();
         assert_eq!((by["uno"], by["dos"], by["tres"]), (3, 99, 99));
         assert_eq!(s.list_terms("es", 99, 99).unwrap().len(), 2);
     }
 
     #[test]
-    fn undoing_created_terms_removes_only_those_untouched_since() {
+    fn undoing_the_mark_removes_only_terms_untouched_since() {
         let mut s = Store::open_in_memory().unwrap();
         let word = |w: &str| (w.to_string(), w.to_string(), 1);
         s.save_term("es", "old", "old", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
-        s.create_terms("es", &[word("earlier")], 99).unwrap();
+        s.mark_new_terms("es", &[word("earlier")], 99).unwrap();
         // "gone" was deleted once, with a translation; finishing brings it back blank.
         s.save_term("es", "gone", "gone", 1, &TermPatch { translation: Some("x".into()), ..Default::default() }).unwrap();
         s.delete_term("es", "gone").unwrap();
-        let made = s.create_terms("es", &["old", "gone", "plain", "edited", "parent", "child", "again"].map(word), 99).unwrap();
+        let made = s.mark_new_terms("es", &["old", "gone", "plain", "edited", "parent", "child", "again"].map(word), 99).unwrap();
         assert_eq!(made.count, 6);
 
         s.save_term("es", "edited", "edited", 1, &TermPatch { translation: Some("t".into()), ..Default::default() }).unwrap();
@@ -2130,12 +2132,38 @@ mod tests {
         s.save_term("es", "again", "again", 1, &TermPatch { status: Some(99), ..Default::default() }).unwrap();
 
         let events = event_count(&s, "term.status");
-        assert_eq!(s.undo_create_terms(made.stamp).unwrap(), 2, "plain and gone");
+        assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 2, "plain and gone");
         assert_eq!(event_count(&s, "term.status"), events + 2);
         let mut left: Vec<String> = s.term_states("es").unwrap().into_iter().map(|t| t.text_lc).collect();
         left.sort();
         assert_eq!(left, ["again", "child", "earlier", "edited", "old", "parent"]);
-        assert_eq!(s.undo_create_terms(made.stamp).unwrap(), 0, "only once");
+        assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 0, "only once");
+    }
+
+    #[test]
+    fn marking_new_words_and_undoing_it_restores_words_that_had_a_row() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut new = |w: &str, tr: Option<&str>| s.save_term("es", w, w, 1, &TermPatch { translation: tr.map(Into::into), ..Default::default() }).unwrap().id;
+        // A dictionary form saved as a parent, a word from a pack, one opened and saved while New, and one not in the part.
+        let (hablar, pack, _edited, _elsewhere) = (new("hablar", None), new("pack", Some("x")), new("edited", None), new("elsewhere", None));
+        let form = s.save_term("es", "hablaron", "hablaron", 1, &TermPatch { status: Some(2), ..Default::default() }).unwrap().id;
+        s.set_term_parents(&form, &[hablar.clone()]).unwrap();
+        let before: Vec<Term> = [&hablar, &pack].map(|id| s.get_term(id).unwrap()).to_vec();
+
+        let words = ["hablar", "pack", "edited", "hablaron", "fresh"].map(|w| (w.to_string(), w.to_string(), 1));
+        let made = s.mark_new_terms("es", &words, 99).unwrap();
+        assert_eq!(made.count, 4);
+        let status = |s: &Store, w: &str| s.find_term("es", w).unwrap().map(|t| t.status);
+        assert_eq!(["hablar", "pack", "edited", "hablaron", "fresh", "elsewhere"].map(|w| status(&s, w)), [99, 99, 99, 2, 99, 0].map(Some));
+        assert_eq!(event_count(&s, "term.status"), 5);
+
+        s.save_term("es", "edited", "edited", 1, &TermPatch { status: Some(4), ..Default::default() }).unwrap();
+        assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 3);
+        assert_eq!(["hablar", "pack", "edited", "hablaron", "fresh"].map(|w| status(&s, w)), [Some(0), Some(0), Some(4), Some(2), None]);
+        let after: Vec<Term> = [&hablar, &pack].map(|id| s.get_term(id).unwrap()).to_vec();
+        assert_eq!(after, before);
+        assert_eq!(s.get_term(&form).unwrap().parents[0].id, hablar);
+        assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 0, "only once");
     }
 
     #[test]
