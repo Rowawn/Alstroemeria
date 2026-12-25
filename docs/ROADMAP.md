@@ -17,6 +17,9 @@ Each milestone ends with something usable and is sized for one or a few focused 
 | 9 | **SRS module** | Opus design ✅, Sonnet build | FSRS, `.apkg` import/export, concept-linked cards with rotating examples |
 | 10 | **iOS / iPadOS** (postponed by the user, 2026-11-07) | Sonnet | App runs on iPhone/iPad; LAN sync with permissions; tablet layouts |
 | 11 | **Practice tools + native tier** | Opus design ✅, Sonnet build | Shadowing, dictation and minimal pairs; Whisper as an optional native extension; native extension loading (desktop/Android) |
+| 12 | **Daily driver** (current) | Opus design ✅, Sonnet build | Used for Spanish 7 days in a row across Mac, Android and Windows (see below) |
+| 13 | **Language toolkits** | Opus | Each language installs as its own toolkit, kept small and modelled on Spanish |
+| 14 | **Bibles** | Opus | Import Bible modules (the formats AndBible reads) into a reader made for studying a language with a Bible; directly after M13 |
 
 ## M1 — Skeleton (detail)
 
@@ -646,3 +649,39 @@ Known gaps:
 
 Recordings made in the same millisecond now list newest first (the tie-break had made the recordings test fail intermittently).
 Committed 2026-12-25; step 8 is still to do.
+
+## M12 — Daily driver (plan)
+
+Goal: the smallest set of fixes that makes the user want to open the app every day. From the user's own testing on 2026-12-25;
+decisions settled with the user the same day. Vocabulary: `GLOSSARY.md`. Findings and acceptance checks per item:
+`.scratch/daily-driver/spec.md` (local, not in git).
+
+**Done when** the user has used it for Spanish 7 days in a row, with at least two days on the phone and one on Windows, and words,
+reviews and reading position followed them each time.
+
+Each stage is one or a few sessions and ends with a release to macOS, Android and Windows:
+
+1. **Stop the pain:** dictionary lookup uses the right index (word clicks are instant); no white flash when opening an extension
+   screen or flipping a card; visible feedback on Save; Finish part is one click with a remembered "mark remaining new words as
+   known" checkbox and Undo; the audio warning in Review (a speaker icon, "Audio in 3…" before a session's first sound, click to mute,
+   remembered per device); dictionary order set by the user.
+2. **Words:** dictionary senses kept separate at import, each with its own ＋, grammar and etymology collapsed; dictionary form,
+   parent and form description filled in for Spanish, both choices offered when a form is ambiguous; form descriptions in English or
+   Spanish (a per-language setting); one card per dictionary form (ADR 0001); "Add to review" fills in a meaning and words without one
+   are held back; no duplicate parent chips; reader keyboard shortcuts.
+3. **Home and navigation:** clickable prototype approved by the user first; then Home, Library, Review, Practice and Settings with one
+   active language; one Transcription screen that includes Whisper; deleting and renaming library items; reading position saved and
+   synced; sync failures that retry or say what to do.
+4. **Setup:** the quick check and the sweep over a word frequency list, with preview and undo; paste or import a word list.
+5. **Podcast timing:** "This line starts now" shifts that cue and every later one.
+
+Rules for this milestone:
+- Colours, spacing and shared controls live in one place, apart from what screens do: the user plans a deeper UX overhaul later.
+- Spanish-specific behaviour goes in `extensions/lang-es` where the host API allows, so M13 can build on it.
+- The first M12 release replaces the unpublished 0.2.0 draft and carries M11. M11 step 8 (device checks) is still owed and does not
+  block stage 1.
+- Before the two large Wiktionary dictionaries (about 2.8 million entries) sync to the phone, measure import time, size and lookup
+  there. If it is too slow, the phone gets only the small Spanish–English one.
+- Confirm the licence of the frequency list (FrequencyWords is the candidate) before shipping it.
+
+Out of scope: automatic transcript realignment, customisable shortcuts, a deeper UX overhaul, new languages, Bibles, iOS.
