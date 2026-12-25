@@ -23,6 +23,7 @@
   import { packInbox } from "$lib/pack-inbox.svelte";
   import { sync } from "$lib/sync.svelte";
   import UpdateBanner from "$lib/UpdateBanner.svelte";
+  import ReimportNotice from "$lib/ReimportNotice.svelte";
   import Toasts from "$lib/Toasts.svelte";
 
   let languages = $state<Language[] | null>(null);
@@ -110,6 +111,7 @@
         <Reader {partId} {languages} onOpen={(id) => (partId = id)} onBack={() => (partId = null)} />
       {/key}
     {:else}
+      <ReimportNotice onOpen={() => (tab = "dictionaries")} />
       <nav class="row">
         <button class:primary={tab === "library"} onclick={() => (tab = "library")}>Library</button>
         <button class:primary={tab === "dictionaries"} onclick={() => (tab = "dictionaries")}>Dictionaries</button>
@@ -139,7 +141,7 @@
       {:else if tab === "dictionaries"}
         <Dictionaries {languages} />
       {:else if tab === "languages"}
-        <Languages />
+        <Languages {languages} onChanged={async () => void (languages = await api.languages())} />
       {:else if tab === "transcription"}
         <Transcription {languages} onOpenExtensions={() => (tab = "extensions")} onChanged={loadScreens} />
       {:else if tab === "extensions"}

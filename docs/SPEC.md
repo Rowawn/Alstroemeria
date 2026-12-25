@@ -312,6 +312,7 @@ extensions whose `apiVersion` range it can't satisfy and explains why.
     "exceptions": ["Sr.", "Sra.", "EE.UU."],
     "charSubstitutions": { "’": "'" },
     "rtl": false,
+    "formDescriptions": "form-descriptions.json",   // optional, §7
     "lookupUrls": [
       { "name": "WordReference", "url": "https://www.wordreference.com/es/en/translation.asp?spen=###" }
     ]
@@ -598,7 +599,35 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
   `[{source, title}]`, matched by `dictionaries` row id and title, then by title alone, so it also fits the same dictionary
   imported separately elsewhere or imported again. Each device derives `local_dict_dicts.position` (migration 0009) from it
   after a reorder, an import and a sync; dictionaries the list doesn't mention come last, in import order. Disabled
-  dictionaries keep their place.
+  dictionaries keep their place. Dictionaries at the same position go by `imported_at`.
+- **Entries (M12, `alst-dict::entry`).** `local_dict_entries.glossary` is a JSON array with one string per sense. In structured
+  content with a list marked `glosses` (the Wiktionary dictionaries), each list item and sub-item is a sense (an item that only introduces its sub-list labels them); any other
+  glossary item is one sense as plain text. `data` (migration 0010) holds the rest: labels of the senses, and notes (grammar,
+  etymology, examples, synonyms, antonyms), which the word window collapses. An entry made of `[dictionary form, [labels]]`
+  items has no senses; `data` then has one line per form, tab-separated.
+- **Dictionary forms (M12, `alst_dict::lookup_word`).** For a word, `open_term` returns its own `entries` and `forms`: the
+  dictionary forms it can belong to, each with a description and its definitions. Dictionaries disagree, so one decides about
+  the forms: the first in the user's order, but a bilingual one (`local_dict_dicts.target_language`) goes before a monolingual
+  one, whose labels come from translated terms. Entries that only spell the link out in words are left out. Names that
+  differ from the word only in capitals come last and don't count. A variant without a definition shows the definition of
+  the word it is a variant of.
+- **Parent (M12).** `proposedParent` is set when the word has exactly one dictionary form, isn't one itself, has no status or
+  parent yet, and the language keys terms by surface. It shows as a parent the user can remove and is saved with the word.
+  In all other cases the forms are offered as buttons and none is chosen. Each form keeps its own status (ADR 0001).
+- **Form descriptions (M12, `alst_dict::FormTable`)** are the app's own wording ("third-person plural preterite of hablar"),
+  made from the dictionary's labels as sets of tags. A table (JSON) lists `replace` (tag sets to rewrite: synonyms, noise,
+  labels that can't be right), `together` (tags that can hold at once, so labels differing only in them merge), `attached`
+  (pronouns by tags) and `wording`: per language code, the phrases for tag sets in the order they are said. The core has a
+  general English table; a language extension ships its own as `declarative.formDescriptions`, a file path. Spanish keeps
+  everything specific to it in `extensions/lang-es/form-descriptions.json`, including the rule that a one-word "present
+  perfect" is the preterite. The wording is chosen per language in the synced setting `words.formWording.<language>`,
+  default `en`.
+- **Importing (M12).** Rows are read one at a time and written in transactions of 20,000, so a word can be saved during an
+  import. Until it is complete the dictionary has `building = 1` and nothing uses it. A replaced one has `building = 2` and is removed
+  in the background, also in batches. `reconcile` clears what an interruption left. `local_dict_dicts.format` is the importer's version: at start, indexes with an older one are built again from the
+  stored archive, and the old index serves until then (this needs its size in free space). Without an archive the app asks
+  once per device to import the file again. A new index replaces the one of the same archive, and one of the same title and
+  language that has no archive, and takes over its place and whether it is enabled.
 - **URL lookups** (`###` placeholder) open in an embedded view or the system browser.
 - Dictionary *configuration* syncs; dictionary *data* is imported per device. Data files can
   optionally sync as media.

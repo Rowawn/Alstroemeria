@@ -14,6 +14,9 @@ export type Language = {
   scanLookup: boolean;
   /** No spaces between words. */
   spaceless: boolean;
+  /** Languages form descriptions can be worded in, `[id, name]`, English first; empty if there is no choice (SPEC §7). */
+  formWordings: [string, string][];
+  formWording: string;
 };
 export type Work = {
   id: string;
@@ -138,6 +141,7 @@ export type Term = {
   wordCount: number;
   parents: TermRef[];
 };
+export type DictNote = { kind: "grammar" | "etymology" | "examples" | "synonyms" | "antonyms"; text: string };
 export type DictResult = {
   dictId: number;
   dictTitle: string;
@@ -145,8 +149,14 @@ export type DictResult = {
   reading: string;
   tags: string;
   score: number;
+  /** One string per sense. */
   glossary: string[];
+  /** What each sense is marked with ("zoology"), as long as `glossary`; absent if no sense is. */
+  senseLabels?: string[];
+  notes?: DictNote[];
 };
+/** A dictionary form the word can be a form of, such as *hablar* for *hablaron* (SPEC §7). */
+export type DictionaryForm = { term: string; description: string; entries: DictResult[] };
 export type TermView = {
   key: string;
   text: string;
@@ -154,7 +164,13 @@ export type TermView = {
   seenAs: string | null;
   wordCount: number;
   term: Term | null;
-  dict: DictResult[];
+  /** Entries for the word itself. */
+  entries: DictResult[];
+  forms: DictionaryForm[];
+  /** The word is also a dictionary form itself (*puesto*). */
+  headword: boolean;
+  /** The dictionary form to save as parent unless the user takes it away. */
+  proposedParent: string | null;
 };
 export type ScanResult = {
   matched: string;
@@ -178,6 +194,8 @@ export type DictInfo = {
   metaCount: number;
   /** The synced row this index came from; null if it can't be shared with other devices (imported before sync). */
   sourceId: string | null;
+  /** Built by an older version, and this device doesn't have the file: it must be imported again. */
+  needsReimport: boolean;
 };
 
 export const STATUSES = [0, 1, 2, 3, 4, 5, 98, 99] as const;
@@ -204,6 +222,7 @@ const bytesOf = async (file: Blob) => new Uint8Array(await file.arrayBuffer());
 
 export const api = {
   languages: () => invoke<Language[]>("list_languages"),
+  setFormWording: (language: string, wording: string) => invoke<void>("set_form_wording", { language, wording }),
   works: () => invoke<Work[]>("list_works"),
   parts: (workId: string) => invoke<PartInfo[]>("list_parts", { workId }),
   createWork: (language: string, title: string, text: string) =>

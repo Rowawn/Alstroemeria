@@ -216,6 +216,38 @@ impl SyncCtx {
     }
 }
 
+/// Bring this device's dictionary indexes in line with the synced dictionaries. Returns whether anything changed.
+fn index_dictionaries(db: &std::path::Path, media: &alst_core::media::MediaDir, live: &[alst_core::DictionaryRow], deleted: &[String]) -> bool {
+    let result = alst_core::db::open(db).map_err(alst_dict::Error::from).and_then(|mut conn| alst_dict::reconcile(&mut conn, live, deleted, media));
+    match result {
+        Ok(r) => {
+            for e in &r.errors {
+                eprintln!("dictionaries: {e}");
+            }
+            !r.imported.is_empty() || r.removed > 0 || r.reordered
+        }
+        Err(e) => {
+            eprintln!("dictionaries: {e}");
+            false
+        }
+    }
+}
+
+/// At start, in the background: build indexes made by an older version again from their archives (SPEC §7).
+pub fn refresh_dictionaries(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Some(state) = app.try_state::<AppState>() else { return };
+        let (live, deleted) = {
+            let Ok(s) = state.store() else { return };
+            (s.dictionaries().unwrap_or_default(), s.deleted_dictionary_ids().unwrap_or_default())
+        };
+        if index_dictionaries(&state.db_path, &state.media, &live, &deleted) {
+            let _ = app.emit("sync://applied", ["dictionaries"]);
+        }
+    });
+}
+
 /// Import dictionaries and install extensions whose archives have arrived (SPEC §9.6).
 fn reconcile(ctx: &Arc<SyncCtx>) {
     let Some(state) = ctx.state() else { return };
@@ -229,12 +261,8 @@ fn reconcile(ctx: &Arc<SyncCtx>) {
         )
     };
     let mut changed: Vec<&str> = Vec::new();
-    if let Ok(mut conn) = alst_core::db::open(&state.db_path) {
-        match alst_dict::reconcile(&mut conn, &dicts, &deleted_dicts, &state.media) {
-            Ok(r) if !r.imported.is_empty() || r.removed > 0 || r.reordered => changed.push("dictionaries"),
-            Ok(_) => {}
-            Err(e) => eprintln!("sync: dictionaries: {e}"),
-        }
+    if index_dictionaries(&state.db_path, &state.media, &dicts, &deleted_dicts) {
+        changed.push("dictionaries");
     }
     let r = {
         let Ok(reg) = state.registry() else { return };

@@ -90,7 +90,14 @@ export interface DictResult {
   reading: string;
   tags: string;
   score: number;
+  /** One string per sense. For an entry that only says "form of": the dictionary form and the dictionary's label. */
   glossary: string[];
+  /** What each sense is marked with ("zoology"), as long as `glossary`; absent if no sense is. */
+  senseLabels?: string[];
+  /** Grammar, etymology, examples and related words. */
+  notes?: { kind: "grammar" | "etymology" | "examples" | "synonyms" | "antonyms"; text: string }[];
+  /** For entries that say "form of": the dictionary forms, with the dictionary's grammatical labels. */
+  formOf?: { term: string; labels: string[] }[];
 }
 
 /** One row of an imported Yomitan `term_meta_bank` (SPEC §16.7). */

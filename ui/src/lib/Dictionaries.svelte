@@ -106,7 +106,9 @@
           <strong>{d.title}</strong>
         </label>
         <span class="muted">{d.language} · {d.entryCount.toLocaleString()} entries{#if d.metaCount} · {d.metaCount.toLocaleString()} frequency/pitch rows{/if}</span>
-        {#if !d.sourceId && sync.overview && sync.overview.peers.length > 0}
+        {#if d.needsReimport}
+          <span class="warn">Import the same file again to separate its meanings and find dictionary forms</span>
+        {:else if !d.sourceId && sync.overview && sync.overview.peers.length > 0}
           <span class="muted" title="This dictionary was imported before sync existed">Re-import to share with other devices</span>
         {/if}
         {#if !d.rulesImported && languages.find((l) => l.id === d.language)?.scanLookup}

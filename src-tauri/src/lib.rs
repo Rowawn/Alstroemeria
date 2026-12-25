@@ -29,7 +29,7 @@ pub(crate) struct AppState {
     db_path: PathBuf,
     /// App data folder (`ALST_DATA_DIR` overrides it, for tests and the self-test).
     data_dir: PathBuf,
-    /// Installed and bundled extensions. Lock order: `registry`, `store`, then `languages`/`deinflectors`.
+    /// Installed and bundled extensions. Lock order: `registry`, `store`, then `languages`/`deinflectors`/`form_tables`.
     registry: RwLock<alst_ext::Registry>,
     ext_root: PathBuf,
     /// Content-addressed media files (SPEC §8).
@@ -38,6 +38,8 @@ pub(crate) struct AppState {
     languages: RwLock<Vec<LanguageDef>>,
     /// Deinflection rules by language (SPEC §16.5), rebuilt with `languages`.
     deinflectors: RwLock<HashMap<String, alst_text::deinflect::Deinflector>>,
+    /// Form description tables by language (SPEC §7), rebuilt with `languages`.
+    form_tables: RwLock<HashMap<String, alst_dict::FormTable>>,
     /// SQLite rowid of the last event forwarded to the UI.
     event_cursor: AtomicI64,
     /// LAN sync (SPEC §9); `None` until the service has started, or if it couldn't.
@@ -150,6 +152,9 @@ struct LanguageInfo {
     scan_lookup: bool,
     /// No spaces between words (affects reader CSS).
     spaceless: bool,
+    /// The languages form descriptions can be worded in: `(id, name)`, English first (SPEC §7).
+    form_wordings: Vec<(String, String)>,
+    form_wording: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -179,9 +184,11 @@ async fn set_transcript(state: State<'_, AppState>, work_id: String, media_hash:
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_languages(state: State<AppState>) -> Res<Vec<LanguageInfo>> {
+    let store = state.store()?; // first, see `AppState::registry`
     let rules = state.deinflectors.read().map_err(err)?;
+    let tables = state.form_tables.read().map_err(err)?;
     Ok(state
         .languages
         .read()
@@ -195,8 +202,22 @@ fn list_languages(state: State<AppState>) -> Res<Vec<LanguageInfo>> {
             lemma_keys: l.term_key == alst_text::TermKey::Lemma,
             scan_lookup: rules.contains_key(&l.id),
             spaceless: l.spaceless(),
+            form_wordings: tables.get(&l.id).map(alst_dict::FormTable::wordings).unwrap_or_default(),
+            form_wording: form_wording(&store, &l.id),
         })
         .collect())
+}
+
+/// Setting: the language form descriptions are worded in, for words of `language`. English until the user picks another.
+fn form_wording(store: &Store, language: &str) -> String {
+    let saved = store.get_setting(&format!("words.formWording.{language}")).ok().flatten();
+    saved.and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "en".into())
+}
+
+#[tauri::command(async)]
+fn set_form_wording(state: State<AppState>, language: String, wording: String) -> Res<()> {
+    state.lang(&language)?;
+    state.store()?.set_setting(&format!("words.formWording.{language}"), &wording.into()).map_err(err)
 }
 
 #[tauri::command]
@@ -342,7 +363,12 @@ struct TermView {
     seen_as: Option<String>,
     word_count: usize,
     term: Option<Term>,
-    dict: Vec<LookupResult>,
+    /// Dictionary entries, and the dictionary forms the word can belong to (SPEC §7).
+    #[serde(flatten)]
+    found: alst_dict::WordLookup,
+    /// The dictionary form to save as parent unless the user takes it away: only when there is no doubt about it, the
+    /// word has no status yet, and it isn't stored by dictionary form anyway.
+    proposed_parent: Option<String>,
 }
 
 /// Open the editor for a word or selection: the stored term (if any) and dictionary results.
@@ -354,7 +380,14 @@ fn open_term(app: tauri::AppHandle, state: State<AppState>, language: String, te
     let (key, word_count) = (info.key, info.word_count);
     let mut store = state.store()?;
     let term = store.find_term(&language, &key).map_err(err)?;
-    let dict = alst_dict::lookup(store.local_conn(), &language, &key, 30).map_err(err)?;
+    let found = {
+        let tables = state.form_tables.read().map_err(err)?;
+        let general = alst_dict::FormTable::default();
+        let table = tables.get(&language).unwrap_or(&general);
+        alst_dict::lookup_word(store.local_conn(), &language, &key, table, &form_wording(&store, &language)).map_err(err)?
+    };
+    let new = term.as_ref().is_none_or(|t| t.status == 0 && t.parents.is_empty());
+    let proposed_parent = found.only_form().filter(|_| new && lang.term_key == alst_text::TermKey::Surface).map(String::from);
     let subject = term.as_ref().map(|t| ("term", t.id.as_str()));
     if log_lookup {
         store.emit_event("term.lookup", Some(&language), subject, &serde_json::json!({ "source": "popup" })).map_err(err)?;
@@ -362,7 +395,7 @@ fn open_term(app: tauri::AppHandle, state: State<AppState>, language: String, te
     }
     let seen = squash(&text);
     let seen_as = (seen != info.display).then_some(seen);
-    Ok(TermView { key, text: info.display, seen_as, word_count, term, dict })
+    Ok(TermView { key, text: info.display, seen_as, word_count, term, found, proposed_parent })
 }
 
 #[tauri::command(async)]
@@ -467,9 +500,14 @@ async fn import_dictionary(state: State<'_, AppState>, request: Request<'_>) -> 
         let mut s = store.lock().map_err(err)?;
         s.register_media(&hash, "application/zip", size as i64, Some(&format!("{}.zip", info.title))).map_err(err)?;
         s.put_dictionary(&hash, &info.title, info.revision.as_deref(), &language).map_err(err)?;
-        alst_dict::set_source(&conn, info.id, &hash).map_err(err)?;
+        alst_dict::set_source(&mut conn, info.id, &hash).map_err(err)?;
         info.source_id = Some(hash);
         alst_dict::apply_order(&conn).map_err(err)?; // a dictionary imported again takes its old place
+        std::thread::spawn(move || {
+            if let Err(e) = alst_dict::clear_replaced(&conn) {
+                eprintln!("dictionaries: {e}"); // tried again at the next start
+            }
+        });
         Ok(info)
     })
     .await
@@ -652,6 +690,7 @@ pub fn run() {
             registry.compute_blocked(&store.native_approved()?, &dir);
             let languages = alst_ext::host::language_defs(&registry, &store)?;
             let deinflectors = alst_ext::host::deinflectors(&registry, &store)?;
+            let form_tables = alst_ext::host::form_tables(&registry, &store)?;
             let event_cursor = AtomicI64::new(store.last_event_rowid()?);
             let media = alst_core::media::MediaDir::new(dir.join("media"));
             media.clear_tmp();
@@ -664,6 +703,7 @@ pub fn run() {
                 ext_root,
                 languages: RwLock::new(languages),
                 deinflectors: RwLock::new(deinflectors),
+                form_tables: RwLock::new(form_tables),
                 event_cursor,
                 sync: OnceLock::new(),
                 langdata_jobs: Mutex::new(HashMap::new()),
@@ -680,11 +720,13 @@ pub fn run() {
             if let Some(state) = app.try_state::<AppState>() {
                 langdata::reconcile(&state);
             }
+            sync::refresh_dictionaries(app.handle());
             sync::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             list_languages,
+            set_form_wording,
             set_transcript,
             list_works,
             list_parts,

@@ -7,6 +7,9 @@ their own versions.
 ## [Unreleased]
 
 ### Added
+- A conjugated word shows the definition of its dictionary form and how it relates to it, such as "third-person plural
+  preterite of hablar", and proposes that form as parent, saved when you pick a status. Words with several possible forms
+  (casas: casa, casar) offer each and choose none. The Languages tab has a choice between English and Spanish wording.
 - Dictionaries can be put in order (arrows in the Dictionaries tab); results in the word window follow it, and it syncs.
 - Review has a speaker button that mutes and unmutes sound on this device. Before the first sound of a session it counts
   down, "Audio in 3…", so there is time to mute.
@@ -14,10 +17,15 @@ their own versions.
 - Extensions: `alst.storage.local`, a key/value store that stays on the device.
 
 ### Changed
+- Dictionary results list each meaning on its own line with its own ＋; several are joined with "; ". Grammar, etymology,
+  examples and synonyms are collapsed. Dictionaries whose file the app has kept are converted by themselves after the
+  update; for older ones it asks once to import the file again, which now replaces the old copy.
+- Importing a large dictionary uses about half the memory, and words can be saved while it runs.
 - "Finish part" takes one click and opens the next part. "Mark remaining new words as known" now sits beside the button, starts
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- "Casa" and "casa" no longer make two parents.
 - Clicking a word no longer pauses for about half a second with large dictionaries installed, and never freezes the window.
 - No more white flash when opening Review, Practice or Whisper, or flipping a card, in dark mode.
 

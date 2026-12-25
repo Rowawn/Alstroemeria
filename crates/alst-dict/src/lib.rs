@@ -1,5 +1,6 @@
 //! Yomitan-format dictionary import and lookup (SPEC §7). Data lives in the device-local
-//! `local_dict_*` tables created by `alst-core` migration 0002.
+//! `local_dict_*` tables created by `alst-core` migration 0002. `entry` takes a term row apart; `lookup_word` answers for a
+//! word in a text, with the dictionary forms it can be; `forms` words the description of a form.
 //!
 //! Written from the public format description; no Yomitan code is used (it is GPL-3.0).
 //! Imports term banks (with `rules`) and `term_meta_bank` frequency/pitch data (SPEC §16.7);
@@ -12,6 +13,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
+use std::sync::Mutex;
+
+mod entry;
+mod forms;
+
+pub use entry::{FormOf, Note, NoteKind};
+pub use forms::FormTable;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -39,6 +47,9 @@ pub struct DictInfo {
     pub meta_count: i64,
     /// The synced `dictionaries` row this index was built from; `None` if it can't be shared (imported before M6).
     pub source_id: Option<String>,
+    /// Built by an older version of the importer, from an archive this device doesn't have: only importing it again
+    /// separates its senses and finds its dictionary forms.
+    pub needs_reimport: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -50,8 +61,27 @@ pub struct LookupResult {
     pub reading: String,
     pub tags: String,
     pub score: i64,
+    /// One string per sense. For an entry that only points to a dictionary form: that form and the dictionary's label.
     pub glossary: Vec<String>,
+    /// What each sense is marked with ("zoology", "obsolete"), as long as `glossary`; empty if no sense is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sense_labels: Vec<String>,
+    /// Grammar, etymology and the like.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+    /// The dictionary forms this entry points to, for entries that say "form of".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub form_of: Vec<FormOf>,
 }
+
+/// Version of what an import stores. Raise it when `entry::parse` changes; `reconcile` then builds older indexes again.
+const FORMAT: i64 = 1;
+/// Rows written per transaction, so that a long import never keeps the reader from saving a word.
+const BATCH: usize = 20_000;
+/// Page cache while writing, in KiB (negative, for SQLite): the index on the term is written all over.
+const CACHE: i64 = -64 * 1024;
+/// One import or rebuild at a time, in this process.
+static BUILDING: Mutex<()> = Mutex::new(());
 
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -59,79 +89,209 @@ fn fmt(msg: impl std::fmt::Display) -> Error {
     Error::Format(msg.to_string())
 }
 
-/// Import a Yomitan dictionary zip for `language`. All-or-nothing: a failure leaves nothing behind.
+/// Import a Yomitan dictionary zip for `language`. A failure leaves nothing behind.
 pub fn import(conn: &mut Connection, zip_bytes: &[u8], language: &str, now_ms: i64) -> Result<DictInfo> {
+    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    build(conn, zip_bytes, language, now_ms)
+}
+
+/// Entries are written in batches under a dictionary marked as `building`, which nothing uses until it is complete.
+fn build(conn: &mut Connection, zip_bytes: &[u8], language: &str, now_ms: i64) -> Result<DictInfo> {
     let mut zip = zip::ZipArchive::new(Cursor::new(zip_bytes)).map_err(fmt)?;
     let index: Value = serde_json::from_slice(&read_file(&mut zip, "index.json")?).map_err(fmt)?;
     let title = index["title"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| fmt("index.json has no title"))?.to_string();
-    let format = index["format"].as_i64().or_else(|| index["version"].as_i64()).unwrap_or(3);
     let revision = index["revision"].as_str().map(String::from);
-
-    let mut banks: Vec<String> = zip
-        .file_names()
-        .filter(|n| n.rsplit('/').next().is_some_and(|f| f.starts_with("term_bank_") && f.ends_with(".json")))
-        .map(String::from)
-        .collect();
-    if banks.is_empty() {
+    let target = index["targetLanguage"].as_str().unwrap_or("");
+    if banks(&zip, "term_bank_").is_empty() {
         return Err(fmt("no term_bank_*.json files (only term dictionaries are supported)"));
     }
-    banks.sort_by_key(|n| bank_number(n));
-
-    let tx = conn.transaction()?;
-    tx.execute(
-        "INSERT INTO local_dict_dicts (title, revision, language, imported_at) VALUES (?1, ?2, ?3, ?4)",
-        params![title, revision, language, now_ms],
+    conn.execute(
+        "INSERT INTO local_dict_dicts (title, revision, language, imported_at, rules_imported, format, target_language, building)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, 1)",
+        params![title, revision, language, now_ms, FORMAT, target],
     )?;
-    let dict_id = tx.last_insert_rowid();
-    let mut count = 0i64;
-    {
-        let mut insert = tx.prepare(
-            "INSERT INTO local_dict_entries (dict_id, term, term_lc, reading, tags, score, glossary, rules)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        )?;
-        for bank in &banks {
-            let rows: Vec<Vec<Value>> = serde_json::from_slice(&read_file(&mut zip, bank)?).map_err(fmt)?;
-            for row in rows {
-                let Some(term) = row.first().and_then(Value::as_str).filter(|t| !t.is_empty()) else { continue };
-                let reading = row.get(1).and_then(Value::as_str).unwrap_or("");
-                let tags = row.get(2).and_then(Value::as_str).unwrap_or("");
-                let rules = normalize_rules(row.get(3).and_then(Value::as_str).unwrap_or(""));
-                let score = row.get(4).and_then(Value::as_i64).unwrap_or(0);
-                let items: &[Value] = if format == 1 {
-                    row.get(5..).unwrap_or(&[])
-                } else {
-                    row.get(5).and_then(Value::as_array).map_or(&[], Vec::as_slice)
-                };
-                let glossary: Vec<String> = items.iter().map(flatten).filter(|g| !g.is_empty()).collect();
-                if glossary.is_empty() {
-                    continue;
-                }
-                insert.execute(params![
-                    dict_id,
-                    term,
-                    term.to_lowercase(),
-                    reading,
-                    tags,
-                    score,
-                    Value::from(glossary).to_string(),
-                    rules
-                ])?;
-                count += 1;
-            }
+    let id = conn.last_insert_rowid();
+    let version = index["format"].as_i64().or_else(|| index["version"].as_i64()).unwrap_or(3);
+    conn.pragma_update(None, "cache_size", CACHE)?;
+    let written = write_terms(conn, &mut zip, id, version).and_then(|count| Ok((count, import_meta(conn, &mut zip, id)?)));
+    let (count, meta_count) = match written {
+        Ok(n) => n,
+        Err(e) => {
+            purge(conn, id)?;
+            return Err(e);
         }
-    }
-    let meta_count = import_meta(&tx, &mut zip, dict_id)?;
-    tx.execute(
-        "UPDATE local_dict_dicts SET entry_count = ?1, rules_imported = 1 WHERE id = ?2",
-        params![count, dict_id],
-    )?;
-    tx.commit()?;
-    Ok(DictInfo { id: dict_id, title, revision, language: language.to_string(), enabled: true, entry_count: count, rules_imported: true, meta_count, source_id: None })
+    };
+    conn.execute("UPDATE local_dict_dicts SET entry_count = ?1, building = 0 WHERE id = ?2", params![count, id])?;
+    Ok(DictInfo {
+        id,
+        title,
+        revision,
+        language: language.to_string(),
+        enabled: true,
+        entry_count: count,
+        rules_imported: true,
+        meta_count,
+        source_id: None,
+        needs_reimport: false,
+    })
 }
 
-/// Remember which synced `dictionaries` row (the archive's media hash) a local index was built from (SPEC §9.6).
-pub fn set_source(conn: &Connection, id: i64, source: &str) -> Result<()> {
-    conn.execute("UPDATE local_dict_dicts SET source_id = ?1 WHERE id = ?2", params![source, id])?;
+fn banks<R: Read + std::io::Seek>(zip: &zip::ZipArchive<R>, prefix: &str) -> Vec<String> {
+    let of = |n: &&str| n.rsplit('/').next().is_some_and(|f| f.starts_with(prefix) && f.ends_with(".json"));
+    let mut names: Vec<String> = zip.file_names().filter(of).map(String::from).collect();
+    names.sort_by_key(|n| bank_number(n));
+    names
+}
+
+/// A term row, ready to store.
+struct TermRow {
+    term: String,
+    reading: String,
+    tags: String,
+    rules: String,
+    score: i64,
+    glossary: String,
+    data: String,
+}
+
+fn term_row(row: &[Value], version: i64) -> Option<TermRow> {
+    let text = |i: usize| row.get(i).and_then(Value::as_str).unwrap_or("");
+    let term = Some(text(0)).filter(|t| !t.is_empty())?;
+    let items: &[Value] =
+        if version == 1 { row.get(5..).unwrap_or(&[]) } else { row.get(5).and_then(Value::as_array).map_or(&[], Vec::as_slice) };
+    let parsed = entry::parse(items);
+    if parsed.senses.is_empty() && parsed.data.form_of.is_empty() {
+        return None;
+    }
+    Some(TermRow {
+        term: term.to_string(),
+        reading: text(1).to_string(),
+        tags: text(2).to_string(),
+        rules: normalize_rules(text(3)),
+        score: row.get(4).and_then(Value::as_i64).unwrap_or(0),
+        glossary: if parsed.senses.is_empty() { String::new() } else { Value::from(parsed.senses).to_string() },
+        data: parsed.data.to_text(),
+    })
+}
+
+fn write_terms<R: Read + std::io::Seek>(conn: &mut Connection, zip: &mut zip::ZipArchive<R>, id: i64, version: i64) -> Result<i64> {
+    let mut count = 0;
+    let mut write = |rows: &mut Vec<TermRow>| -> Result<()> {
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO local_dict_entries (dict_id, term, term_lc, reading, tags, score, glossary, rules, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for r in rows.iter() {
+                insert.execute(params![id, r.term, r.term.to_lowercase(), r.reading, r.tags, r.score, r.glossary, r.rules, r.data])?;
+            }
+        }
+        tx.commit()?;
+        count += rows.len() as i64;
+        rows.clear();
+        Ok(())
+    };
+    let mut rows = Vec::with_capacity(BATCH);
+    for bank in banks(zip, "term_bank_") {
+        each_row(&read_file(zip, &bank)?, |row| {
+            rows.extend(term_row(&row, version));
+            if rows.len() < BATCH { Ok(()) } else { write(&mut rows) }
+        })?;
+    }
+    write(&mut rows)?;
+    Ok(count)
+}
+
+/// Read a bank (an array of rows) one row at a time: a whole one as JSON values takes many times its size in memory.
+fn each_row(json: &[u8], f: impl FnMut(Vec<Value>) -> Result<()>) -> Result<()> {
+    struct Rows<'a, F>(F, &'a mut Option<Error>);
+    impl<'de, F: FnMut(Vec<Value>) -> Result<()>> serde::de::Visitor<'de> for Rows<'_, F> {
+        type Value = ();
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("an array of rows")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(mut self, mut seq: A) -> std::result::Result<(), A::Error> {
+            while let Some(row) = seq.next_element()? {
+                if let Err(e) = (self.0)(row) {
+                    let msg = e.to_string();
+                    *self.1 = Some(e);
+                    return Err(serde::de::Error::custom(msg));
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut failed = None;
+    let mut de = serde_json::Deserializer::from_slice(json);
+    let read = serde::Deserializer::deserialize_seq(&mut de, Rows(f, &mut failed)).and_then(|()| de.end());
+    match (failed, read) {
+        (Some(e), _) => Err(e),
+        (None, r) => r.map_err(fmt),
+    }
+}
+
+/// Remove the entries of dictionaries that were replaced. Takes as long as an import, so run it in the background.
+pub fn clear_replaced(conn: &Connection) -> Result<()> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM local_dict_dicts WHERE building = 2")?;
+        stmt.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
+    };
+    ids.into_iter().try_for_each(|id| purge(conn, id))
+}
+
+/// Remove a dictionary a batch at a time, like `build` writes one.
+fn purge(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("UPDATE local_dict_dicts SET building = 2 WHERE id = ?1", [id])?;
+    conn.pragma_update(None, "cache_size", CACHE)?;
+    for table in ["local_dict_entries", "local_dict_meta"] {
+        let sql = format!("DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE dict_id = ?1 LIMIT ?2)");
+        let mut stmt = conn.prepare(&sql)?;
+        loop {
+            let started = std::time::Instant::now();
+            if stmt.execute(params![id, BATCH as i64])? < BATCH {
+                break;
+            }
+            std::thread::sleep(started.elapsed() / 2); // a turn for whoever waits to write
+        }
+    }
+    conn.execute("DELETE FROM local_dict_dicts WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Remember which synced `dictionaries` row (the archive's media hash) a local index was built from (SPEC §9.6). It then
+/// takes the place of the earlier index of that archive, or of the same dictionary imported before archives were kept;
+/// `clear_replaced` removes those.
+pub fn set_source(conn: &mut Connection, id: i64, source: &str) -> Result<()> {
+    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    replace(conn, id, source)
+}
+
+fn replace(conn: &mut Connection, id: i64, source: &str) -> Result<()> {
+    let old: Vec<(i64, i64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT o.id, o.enabled, o.imported_at FROM local_dict_dicts o JOIN local_dict_dicts n ON n.id = ?1
+             WHERE o.id <> n.id AND o.building = 0 AND o.language = n.language
+               AND (o.source_id = ?2 OR (o.source_id IS NULL AND o.title = n.title))
+             ORDER BY o.position, o.imported_at, o.id",
+        )?;
+        let rows = stmt.query_map(params![id, source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    let tx = conn.transaction()?;
+    tx.execute("UPDATE local_dict_dicts SET source_id = ?1 WHERE id = ?2", params![source, id])?;
+    if let Some((old_id, enabled, imported_at)) = old.first() {
+        // `imported_at` is the order of dictionaries the user hasn't ordered.
+        tx.execute(
+            "UPDATE local_dict_dicts SET enabled = ?1, imported_at = ?2, position = (SELECT position FROM local_dict_dicts WHERE id = ?3)
+             WHERE id = ?4",
+            params![enabled, imported_at, old_id, id],
+        )?;
+    }
+    for (o, ..) in &old {
+        tx.execute("UPDATE local_dict_dicts SET building = 2 WHERE id = ?1", [o])?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -147,30 +307,35 @@ pub struct Reconciled {
     pub errors: Vec<String>,
 }
 
-/// Bring local dictionary indexes in line with the synced `dictionaries` rows (SPEC §9.6): import the ones
-/// whose archive is on this device but which have no index yet, and drop indexes whose row is a tombstone.
+/// Bring local dictionary indexes in line with the synced `dictionaries` rows (SPEC §9.6): import the ones whose archive is
+/// on this device but which have no index yet, or one from an older importer, and drop indexes whose row is a tombstone.
 pub fn reconcile(conn: &mut Connection, live: &[alst_core::DictionaryRow], deleted: &[String], media: &alst_core::media::MediaDir) -> Result<Reconciled> {
+    let one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Reconciled::default();
+    // Left by an import that was interrupted: no other is running.
+    conn.execute("UPDATE local_dict_dicts SET building = 2 WHERE building = 1", [])?;
     for id in deleted {
         out.removed += conn.execute("DELETE FROM local_dict_dicts WHERE source_id = ?1", [id])?;
     }
     let have: HashSet<String> = {
-        let mut stmt = conn.prepare("SELECT source_id FROM local_dict_dicts WHERE source_id IS NOT NULL")?;
-        stmt.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
+        let mut stmt = conn.prepare("SELECT source_id FROM local_dict_dicts WHERE source_id IS NOT NULL AND format >= ?1")?;
+        stmt.query_map([FORMAT], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
     };
     let now = alst_core::hlc::wall_ms() as i64;
     for d in live.iter().filter(|d| !have.contains(&d.id)) {
         let Some(path) = media.path(&d.media_hash).filter(|p| p.is_file()) else { continue };
-        let result = std::fs::read(&path).map_err(|e| fmt(e)).and_then(|bytes| import(conn, &bytes, &d.language, now));
+        let result = std::fs::read(&path).map_err(|e| fmt(e)).and_then(|bytes| build(conn, &bytes, &d.language, now));
         match result {
             Ok(info) => {
-                set_source(conn, info.id, &d.id)?;
+                replace(conn, info.id, &d.id)?;
                 out.imported.push(info.title);
             }
             Err(e) => out.errors.push(format!("{}: {e}", d.title)),
         }
     }
     out.reordered = apply_order(conn)?;
+    drop(one);
+    clear_replaced(conn)?;
     Ok(out)
 }
 
@@ -195,32 +360,37 @@ fn normalize_rules(rules: &str) -> String {
 /// Import `term_meta_bank_*.json` rows: `[term, mode, data]` with mode `freq` or `pitch` (others ignored).
 /// Stored data: freq → `{value, display?}`, pitch → `{pitches: [{position, nasal?, devoice?}]}`; the reading
 /// (when the bank gives one) goes in its own column.
-fn import_meta<R: Read + std::io::Seek>(tx: &rusqlite::Transaction, zip: &mut zip::ZipArchive<R>, dict_id: i64) -> Result<i64> {
-    let mut banks: Vec<String> = zip
-        .file_names()
-        .filter(|n| n.rsplit('/').next().is_some_and(|f| f.starts_with("term_meta_bank_") && f.ends_with(".json")))
-        .map(String::from)
-        .collect();
-    banks.sort_by_key(|n| bank_number(n));
-    let mut insert = tx.prepare("INSERT INTO local_dict_meta (dict_id, term, reading, mode, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+fn import_meta<R: Read + std::io::Seek>(conn: &mut Connection, zip: &mut zip::ZipArchive<R>, dict_id: i64) -> Result<i64> {
     let mut count = 0;
-    for bank in &banks {
-        let rows: Vec<Vec<Value>> = serde_json::from_slice(&read_file(zip, bank)?).map_err(fmt)?;
-        for row in rows {
+    let mut write = |rows: &mut Vec<(String, String, String, Value)>| -> Result<()> {
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare_cached("INSERT INTO local_dict_meta (dict_id, term, reading, mode, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            for (term, reading, mode, data) in rows.iter() {
+                insert.execute(params![dict_id, term, reading, mode, data.to_string()])?;
+            }
+        }
+        tx.commit()?;
+        count += rows.len() as i64;
+        rows.clear();
+        Ok(())
+    };
+    let mut rows = Vec::new();
+    for bank in banks(zip, "term_meta_bank_") {
+        each_row(&read_file(zip, &bank)?, |row| {
             let (Some(term), Some(mode), Some(data)) = (row.first().and_then(Value::as_str), row.get(1).and_then(Value::as_str), row.get(2)) else {
-                continue;
+                return Ok(());
             };
             let parsed = match mode {
                 "freq" => parse_freq(data),
                 "pitch" => parse_pitch(data),
                 _ => None,
             };
-            if let Some((reading, data)) = parsed.filter(|_| !term.is_empty()) {
-                insert.execute(params![dict_id, term, reading, mode, data.to_string()])?;
-                count += 1;
-            }
-        }
+            rows.extend(parsed.filter(|_| !term.is_empty()).map(|(reading, data)| (term.to_string(), reading, mode.to_string(), data)));
+            if rows.len() < BATCH { Ok(()) } else { write(&mut rows) }
+        })?;
     }
+    write(&mut rows)?;
     Ok(count)
 }
 
@@ -279,46 +449,14 @@ fn read_file<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) 
     Ok(buf)
 }
 
-/// Reduce one glossary item (string, text/image/structured-content object) to plain text.
-fn flatten(item: &Value) -> String {
-    let mut out = String::new();
-    flatten_into(item, &mut out);
-    out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
-}
-
-fn flatten_into(v: &Value, out: &mut String) {
-    match v {
-        Value::String(s) => out.push_str(s),
-        Value::Array(a) => a.iter().for_each(|x| flatten_into(x, out)),
-        Value::Object(o) => {
-            if o.get("type").and_then(Value::as_str) == Some("image") {
-                return;
-            }
-            if let Some(Value::String(t)) = o.get("text") {
-                out.push_str(t);
-            }
-            let block = matches!(
-                o.get("tag").and_then(Value::as_str),
-                Some("div" | "li" | "p" | "ul" | "ol" | "tr" | "br" | "table" | "details" | "summary")
-            );
-            if block {
-                out.push('\n');
-            }
-            if let Some(c) = o.get("content") {
-                flatten_into(c, out);
-            }
-            if block {
-                out.push('\n');
-            }
-        }
-        _ => {}
-    }
-}
-
 pub fn list(conn: &Connection) -> Result<Vec<DictInfo>> {
     let mut stmt =
-        conn.prepare("SELECT id, title, revision, language, enabled, entry_count, rules_imported, (SELECT count(*) FROM local_dict_meta m WHERE m.dict_id = local_dict_dicts.id), source_id FROM local_dict_dicts ORDER BY position, id")?;
-    let rows = stmt.query_map([], |r| {
+        conn.prepare("SELECT id, title, revision, language, enabled, entry_count, rules_imported, (SELECT count(*) FROM local_dict_meta m WHERE m.dict_id = local_dict_dicts.id), source_id,
+             -- Looks at the first entries only: it asks for the parts that older imports ran together.
+             format < ?1 AND source_id IS NULL AND EXISTS (SELECT 1 FROM (SELECT tags, glossary FROM local_dict_entries e
+                WHERE e.dict_id = local_dict_dicts.id LIMIT 2000) WHERE tags LIKE '%non-lemma%' OR glossary LIKE '%Wiktionary | Kaikki%')
+         FROM local_dict_dicts WHERE building = 0 ORDER BY position, imported_at, id")?;
+    let rows = stmt.query_map([FORMAT], |r| {
         Ok(DictInfo {
             id: r.get(0)?,
             title: r.get(1)?,
@@ -329,6 +467,7 @@ pub fn list(conn: &Connection) -> Result<Vec<DictInfo>> {
             rules_imported: r.get::<_, i64>(6)? != 0,
             meta_count: r.get(7)?,
             source_id: r.get(8)?,
+            needs_reimport: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -349,7 +488,7 @@ struct OrderEntry {
 
 /// Local dictionaries in their current order: `(id, entry)`.
 fn ordered(conn: &Connection) -> Result<Vec<(i64, OrderEntry)>> {
-    let mut stmt = conn.prepare("SELECT id, source_id, title FROM local_dict_dicts ORDER BY position, id")?;
+    let mut stmt = conn.prepare("SELECT id, source_id, title FROM local_dict_dicts WHERE building = 0 ORDER BY position, imported_at, id")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, OrderEntry { source: r.get(1)?, title: r.get(2)? })))?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
@@ -408,36 +547,159 @@ pub fn set_enabled(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
 
 // `reading <> ''` repeats the condition of the partial index on `reading`. Without it SQLite can't use that index and
 // walks every entry of every enabled dictionary (half a second for two large ones).
-const LOOKUP_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary
+const LOOKUP_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary, e.data, e.rules, d.target_language
      FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
-     WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading = ?3))
-     ORDER BY d.position, d.id, e.score DESC, e.id LIMIT ?4";
-const FORM_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary, e.rules
+     WHERE d.enabled = 1 AND d.building = 0 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading = ?3))
+     ORDER BY d.position, d.imported_at, d.id, e.score DESC, e.id LIMIT ?4";
+const FORM_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary, e.data, e.rules
      FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
-     WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading IN (?2, ?3, ?4)))
-     ORDER BY d.position, d.id, e.score DESC, e.id LIMIT 60";
+     WHERE d.enabled = 1 AND d.building = 0 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading IN (?2, ?3, ?4)))
+     ORDER BY d.position, d.imported_at, d.id, e.score DESC, e.id LIMIT 60";
+
+/// The first eight columns of `LOOKUP_SQL` and `FORM_SQL`.
+fn result(r: &rusqlite::Row) -> rusqlite::Result<LookupResult> {
+    let data = entry::Data::from_text(r.get_ref(7)?.as_str()?);
+    let mut glossary: Vec<String> = serde_json::from_str(r.get_ref(6)?.as_str()?).unwrap_or_default();
+    if glossary.is_empty() {
+        let say = |f: &FormOf| if f.labels.is_empty() { f.term.clone() } else { format!("{}: {}", f.term, f.labels.join("; ")) };
+        glossary = data.form_of.iter().map(say).collect();
+    }
+    Ok(LookupResult {
+        dict_id: r.get(0)?,
+        dict_title: r.get(1)?,
+        term: r.get(2)?,
+        reading: r.get(3)?,
+        tags: r.get(4)?,
+        score: r.get(5)?,
+        glossary,
+        sense_labels: data.sense_labels,
+        notes: data.notes,
+        form_of: data.form_of,
+    })
+}
 
 /// Exact headword (case-insensitive) or reading matches in the enabled dictionaries of `language`,
 /// in dictionary order, then by score.
 pub fn lookup(conn: &Connection, language: &str, query: &str, limit: usize) -> Result<Vec<LookupResult>> {
+    Ok(find(conn, language, query, limit)?.into_iter().map(|f| f.result).collect())
+}
+
+struct Found {
+    result: LookupResult,
+    rules: String,
+    /// The definitions are in the language itself.
+    monolingual: bool,
+}
+
+fn find(conn: &Connection, language: &str, query: &str, limit: usize) -> Result<Vec<Found>> {
     let q = query.trim();
     if q.is_empty() {
         return Ok(vec![]);
     }
     let mut stmt = conn.prepare_cached(LOOKUP_SQL)?;
     let rows = stmt.query_map(params![language, q.to_lowercase(), q, limit as i64], |r| {
-        let glossary: String = r.get(6)?;
-        Ok(LookupResult {
-            dict_id: r.get(0)?,
-            dict_title: r.get(1)?,
-            term: r.get(2)?,
-            reading: r.get(3)?,
-            tags: r.get(4)?,
-            score: r.get(5)?,
-            glossary: serde_json::from_str(&glossary).unwrap_or_default(),
-        })
+        Ok(Found { result: result(r)?, rules: r.get(8)?, monolingual: r.get_ref(9)?.as_str()? == language })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// What the dictionaries say about a word as it stands in a text.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordLookup {
+    /// Entries for the word itself.
+    pub entries: Vec<LookupResult>,
+    /// The dictionary forms it can be a form of, most likely first.
+    pub forms: Vec<DictionaryForm>,
+    /// The word is also a dictionary form itself, such as *puesto* (a noun, and a form of *poner*).
+    pub headword: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryForm {
+    pub term: String,
+    /// "third-person plural preterite of hablar"
+    pub description: String,
+    /// The dictionary form's own entries, in dictionary order. Empty if no enabled dictionary has it.
+    pub entries: Vec<LookupResult>,
+}
+
+impl WordLookup {
+    /// The one dictionary form this word must belong to, or `None` if it has several or is one itself.
+    pub fn only_form(&self) -> Option<&str> {
+        match self.forms.as_slice() {
+            [f] if !self.headword => Some(&f.term),
+            _ => None,
+        }
+    }
+
+    /// The entries that say what the word means, best first: its own, or else its only dictionary form's.
+    pub fn meaning(&self) -> &[LookupResult] {
+        match self.forms.as_slice() {
+            [f] if !self.headword => &f.entries,
+            _ => &self.entries,
+        }
+    }
+}
+
+/// Look up a word with the dictionary forms it can be (SPEC §7). One dictionary decides about those, because dictionaries
+/// disagree: the first in the user's order, but one that explains in another language goes before one in the word's own.
+/// The labels are English grammar terms, and those of a monolingual dictionary have been through a translation.
+pub fn lookup_word(conn: &Connection, language: &str, query: &str, table: &FormTable, wording: &str) -> Result<WordLookup> {
+    let word = query.trim();
+    let lower = word.to_lowercase();
+    let same = |a: &str| a.to_lowercase() == lower;
+    let mut found = find(conn, language, word, 60)?;
+    // Names share the spelling of common words (the surname Casas): they come last and don't count, unless there is no other.
+    let is_name = |f: &Found| same(&f.result.term) && f.result.term != lower;
+    let names = if found.iter().all(is_name) { 0 } else { found.iter().filter(|f| is_name(f)).count() };
+    if names > 0 {
+        found.sort_by_key(is_name);
+    }
+    let counts = found.len() - names;
+    let name_entries = found.split_off(counts).into_iter().filter(|f| f.result.form_of.is_empty());
+    let (links, own): (Vec<Found>, Vec<Found>) = found.into_iter().partition(|f| !f.result.form_of.is_empty());
+    let links: Vec<Found> = links.into_iter().filter(|f| same(&f.result.term)).collect();
+    let decides = links.iter().min_by_key(|f| f.monolingual).map(|f| f.result.dict_id); // the first of the equal ones
+    let mut terms: Vec<(&str, Vec<String>)> = Vec::new();
+    // A word isn't a form of itself, nor of an idiom it stands in: "vino" is listed under "llamar al pan, pan, y al vino, vino".
+    let useful = |f: &&FormOf| !same(&f.term) && !mentions(&f.term, &lower);
+    for f in links.iter().filter(|f| Some(f.result.dict_id) == decides).flat_map(|f| &f.result.form_of).filter(useful) {
+        match terms.iter_mut().find(|(t, _)| *t == f.term) {
+            Some((_, labels)) => labels.extend(f.labels.iter().cloned()),
+            None => terms.push((&f.term, f.labels.clone())),
+        }
+    }
+    let mut out = WordLookup::default();
+    for (term, labels) in &terms {
+        out.forms.push(DictionaryForm { term: term.to_string(), description: table.describe(wording, word, term, labels), entries: definitions(conn, language, term)? });
+    }
+    // Some dictionaries also spell the link out as an entry: "Participio irregular de poner."
+    let restates = |f: &Found| {
+        links.iter().any(|l| {
+            !f.rules.is_empty() && l.rules == f.rules && l.result.form_of.iter().any(|form| f.result.glossary.iter().all(|g| mentions(g, &form.term)))
+        })
+    };
+    let own: Vec<Found> = own.into_iter().filter(|f| !restates(f)).collect();
+    out.headword = own.iter().any(|f| decides.is_none_or(|d| d == f.result.dict_id));
+    out.entries = own.into_iter().chain(name_entries).map(|f| f.result).collect();
+    Ok(out)
+}
+
+/// `text` has `word` among other words.
+fn mentions(text: &str, word: &str) -> bool {
+    text != word && text.split(|c: char| !c.is_alphanumeric()).any(|w| w == word)
+}
+
+/// The entries that define a dictionary form. One that is only a variant itself has those of the word it is a variant of.
+fn definitions(conn: &Connection, language: &str, term: &str) -> Result<Vec<LookupResult>> {
+    let (links, own): (Vec<LookupResult>, Vec<LookupResult>) =
+        lookup(conn, language, term, 60)?.into_iter().partition(|r| !r.form_of.is_empty());
+    match links.iter().flat_map(|r| &r.form_of).find(|f| f.term != term) {
+        Some(f) if own.is_empty() => Ok(lookup(conn, language, &f.term, 60)?.into_iter().filter(|r| r.form_of.is_empty()).collect()),
+        _ => Ok(own),
+    }
 }
 
 /// A meta row for a term (`mode` = `freq` or `pitch`) from the enabled dictionaries of `language`.
@@ -457,9 +719,9 @@ pub fn meta(conn: &Connection, language: &str, term: &str, reading: Option<&str>
     let mut stmt = conn.prepare(
         "SELECT d.id, d.title, m.term, m.reading, m.mode, m.data
          FROM local_dict_meta m JOIN local_dict_dicts d ON d.id = m.dict_id
-         WHERE d.enabled = 1 AND d.language = ?1 AND m.term = ?2 AND m.mode = ?3
+         WHERE d.enabled = 1 AND d.building = 0 AND d.language = ?1 AND m.term = ?2 AND m.mode = ?3
            AND (?4 IS NULL OR m.reading = '' OR m.reading = ?4)
-         ORDER BY d.position, d.id, m.id",
+         ORDER BY d.position, d.imported_at, d.id, m.id",
     )?;
     let rows = stmt.query_map(params![language, term, mode, reading], |r| {
         let data: String = r.get(5)?;
@@ -510,18 +772,9 @@ fn query_form(conn: &Connection, language: &str, form: &str) -> Result<Vec<Row>>
     let mut stmt = conn.prepare_cached(FORM_SQL)?;
     let lc = form.to_lowercase();
     let rows = stmt.query_map(params![language, lc, kana_shift(form, true), kana_shift(form, false)], |r| {
-        let glossary: String = r.get(6)?;
-        let rules: String = r.get(7)?;
+        let rules: String = r.get(8)?;
         Ok(Row {
-            result: LookupResult {
-                dict_id: r.get(0)?,
-                dict_title: r.get(1)?,
-                term: r.get(2)?,
-                reading: r.get(3)?,
-                tags: r.get(4)?,
-                score: r.get(5)?,
-                glossary: serde_json::from_str(&glossary).unwrap_or_default(),
-            },
+            result: result(r)?,
             rules: rules.split_whitespace().map(String::from).collect(),
         })
     })?;
@@ -532,7 +785,7 @@ fn frequency(conn: &Connection, language: &str, term: &str, reading: &str) -> Re
     let mut stmt = conn.prepare_cached(
         "SELECT min(json_extract(m.data, '$.value'))
          FROM local_dict_meta m JOIN local_dict_dicts d ON d.id = m.dict_id
-         WHERE d.enabled = 1 AND d.language = ?1 AND m.term = ?2 AND m.mode = 'freq' AND (m.reading = '' OR m.reading = ?3)",
+         WHERE d.enabled = 1 AND d.building = 0 AND d.language = ?1 AND m.term = ?2 AND m.mode = 'freq' AND (m.reading = '' OR m.reading = ?3)",
     )?;
     Ok(stmt.query_row(params![language, term, reading], |r| r.get::<_, Option<i64>>(0))?)
 }
@@ -863,7 +1116,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("alst-dict-order-{}.db", alst_core::store::new_id()));
         let mut store = alst_core::Store::open(&path).unwrap();
         let mut conn = alst_core::db::open(&path).unwrap();
-        let mut add = |title: &str, rows: &str| import(&mut alst_core::db::open(&path).unwrap(), &small(title, rows), "ja", 1).unwrap().id;
+        let add = |title: &str, rows: &str| import(&mut alst_core::db::open(&path).unwrap(), &small(title, rows), "ja", 1).unwrap().id;
         let a = add("A", r#"[["食べる","たべる","","v1",1,["a: eat"],1,""],["橋","はし","","",1,["a: bridge"],2,""]]"#);
         let b = add("B", r#"[["食べる","たべる","","v1",1,["b: eat"],1,""],["箸","はし","","",1,["b: chopsticks"],2,""]]"#);
         let c = add("C", r#"[["食べる","たべる","","v1",1,["c: eat"],1,""]]"#);
@@ -891,7 +1144,7 @@ mod tests {
         delete(&conn, b).unwrap();
         add("D", r#"[["食べる","たべる","","v1",1,["d: eat"],1,""]]"#);
         let again = add("B", r#"[["食べる","たべる","","v1",1,["b: eat"],1,""]]"#);
-        set_source(&conn, again, "hash-b").unwrap();
+        set_source(&mut conn, again, "hash-b").unwrap();
         assert_eq!(all(&conn), ["CADB"; 4]);
         // `reconcile` applies the order, as after a sync that brought a new one.
         let media = alst_core::media::MediaDir::new(path.with_extension("media"));
@@ -948,5 +1201,164 @@ mod tests {
         let gone = reconcile(&mut conn, &[], std::slice::from_ref(&hash), &media).unwrap();
         assert_eq!(gone.removed, 1);
         assert!(lookup(&conn, "es", "perro", 5).unwrap().is_empty());
+    }
+
+    /// The shape of the large Wiktionary dictionaries: a marked list of senses, with the rest around it.
+    fn marked(term: &str, tags: &str, rules: &str, glosses: &str) -> String {
+        format!(
+            r##"["{term}","","{tags}","{rules}",0,[{{"type":"structured-content","content":[
+                {{"tag":"div","content":[{{"tag":"div","data":{{"content":"preamble"}},"content":[
+                    {{"tag":"details","data":{{"content":"details-entry-Grammar"}},"content":[
+                        {{"tag":"summary","data":{{"content":"summary-entry"}},"content":"Grammar"}},
+                        {{"tag":"div","data":{{"content":"Grammar-content"}},"content":"{term} (grammar)"}}]}},
+                    {{"tag":"details","data":{{"content":"details-entry-Etymology"}},"content":[
+                        {{"tag":"summary","data":{{"content":"summary-entry"}},"content":"Etymology"}},
+                        {{"tag":"div","data":{{"content":"Etymology-content"}},"content":"From Latin."}}]}}]}}]}},
+                {{"tag":"ol","lang":"en","data":{{"content":"glosses"}},"content":{glosses}}},
+                {{"tag":"div","data":{{"content":"backlink"}},"content":[{{"tag":"a","href":"https://example.org","content":"Wiktionary"}}]}}]}}],0,""]"##
+        )
+    }
+
+    fn li(text: &str) -> String {
+        format!(r#"{{"tag":"li","content":[{{"tag":"div","content":["{text}"]}}]}}"#)
+    }
+
+    fn form(term: &str, rules: &str, of: &str, labels: &[&str]) -> String {
+        let items: Vec<Value> = labels.iter().map(|l| serde_json::json!([of, [l]])).collect();
+        serde_json::json!([term, "", "non-lemma", rules, 0, items, 0, ""]).to_string()
+    }
+
+    fn dict(title: &str, target: &str, rows: &[String]) -> Vec<u8> {
+        make_zip(&[
+            ("index.json", &format!(r#"{{"title":"{title}","format":3,"sourceLanguage":"es","targetLanguage":"{target}"}}"#)),
+            ("term_bank_1.json", &format!("[{}]", rows.join(","))),
+        ])
+    }
+
+    fn es_en() -> Vec<u8> {
+        dict("es-en", "en", &[
+            marked("hablar", "v", "v", &format!("[{},{}]", li("to talk"), li("to speak"))),
+            marked("casa", "n fem", "n", &li("house")),
+            marked("casar", "v", "v", &li("to marry")),
+            marked("poner", "v", "v", &li("to put")),
+            marked("puesto", "n masc", "n", &li("position")),
+            marked("Casas", "name", "name", &li("a surname")),
+            marked("dar", "v", "v", &li("to give")),
+            marked("dándote", "v", "v", &li("gerund of dar combined with te")),
+            form("hablaron", "v", "hablar", &["third-person plural indicative preterite"]),
+            form("casas", "np", "casa", &["plural"]),
+            form("casas", "v", "casar", &["informal second-person singular present indicative"]),
+            form("puesto", "v", "poner", &["singular masculine past participle"]),
+            form("dándote", "v", "dar", &["dative/accusative gerund object-second-person object-singular"]),
+            form("dándotela", "v", "dar combined with indirect object te and direct object la", &["gerund"]),
+            form("casar", "n", "xasar", &["obsolete"]),
+            form("casas", "v", "tirar las casas", &["gerund"]),
+            form("oblar", "v", "hablar", &["alt-of", "misspelling"]),
+            form("oblamos", "v", "oblar", &["first-person plural present indicative"]),
+        ])
+    }
+
+    fn es_es() -> Vec<u8> {
+        dict("es-es", "es", &[
+            marked("hablar", "v", "v", &li("Expresar algo con palabras.")),
+            marked("hablaron", "v", "v", &li("Tercera persona del plural del pretérito perfecto simple de indicativo de hablar.")),
+            form("hablaron", "v", "hablar", &["redirected from hablaron", "third-person plural present perfect indicative"]),
+            form("puesto", "v", "ponerla", &["participle impersonal"]),
+        ])
+    }
+
+    fn word(conn: &Connection, w: &str) -> WordLookup {
+        let table = FormTable::from_json(include_str!("../../../extensions/lang-es/form-descriptions.json")).unwrap();
+        lookup_word(conn, "es", w, &table, "en").unwrap()
+    }
+
+    #[test]
+    fn senses_come_apart_from_grammar_etymology_labels_and_examples() {
+        let mut conn = alst_core::db::open_in_memory().unwrap();
+        let glosses = r#"[
+            {"tag":"li","content":[{"tag":"div","content":[
+                {"tag":"div","data":{"content":"tags"},"content":[
+                    {"tag":"span","title":"zoology","data":{"content":"tag","category":"topic"},"content":"zoo"},
+                    {"tag":"span","title":"Chile","data":{"content":"tag"},"content":"CL"}]},
+                "cat; ",{"tag":"span","content":"tomcat"},
+                {"tag":"details","data":{"content":"details-entry-examples"},"content":[
+                    {"tag":"summary","data":{"content":"summary-entry"},"content":"1 example"},
+                    {"tag":"div","data":{"content":"extra-info"},"content":{"tag":"div","data":{"content":"example-sentence"},"content":[
+                        {"tag":"div","data":{"content":"example-sentence-a"},"content":["el ",{"tag":"span","data":{"content":"bold-text"},"content":"gato"}]},
+                        {"tag":"div","data":{"content":"example-sentence-b"},"content":"the cat"}]}}]}]}]},
+            {"tag":"li","content":[{"tag":"div","content":["jack"]},{"tag":"ul","content":[{"tag":"li","content":["car jack"]}]}]},
+            {"tag":"li","content":[{"tag":"div","content":["a kind of plant:"]},{"tag":"ul","content":{"tag":"li","content":["catmint"]}}]}]"#;
+        import(&mut conn, &dict("d", "en", &[marked("gato", "n", "n", glosses)]), "es", 1).unwrap();
+        let r = lookup(&conn, "es", "gato", 5).unwrap().remove(0);
+        assert_eq!(r.glossary, ["cat; tomcat", "jack", "car jack", "catmint"]);
+        assert_eq!(r.sense_labels, ["zoology, Chile", "", "", "a kind of plant"]);
+        let notes: Vec<_> = r.notes.iter().map(|n| (n.kind, n.text.as_str())).collect();
+        assert_eq!(notes, [(NoteKind::Grammar, "gato (grammar)"), (NoteKind::Etymology, "From Latin."), (NoteKind::Examples, "el gato — the cat")]);
+    }
+
+    #[test]
+    fn a_conjugated_word_leads_to_its_dictionary_form() {
+        let mut conn = alst_core::db::open_in_memory().unwrap();
+        // The monolingual one comes first in the user's order, but the bilingual one decides about forms.
+        import(&mut conn, &es_es(), "es", 1).unwrap();
+        import(&mut conn, &es_en(), "es", 2).unwrap();
+        let w = word(&conn, "hablaron");
+        assert_eq!((w.only_form(), w.entries.len()), (Some("hablar"), 0), "the entry that spells the link out is left out");
+        assert_eq!(w.forms[0].description, "third-person plural preterite of hablar");
+        assert_eq!(w.meaning().iter().map(|e| e.glossary[0].as_str()).collect::<Vec<_>>(), ["Expresar algo con palabras.", "to talk"], "the user's order");
+
+        let w = word(&conn, "casas");
+        assert_eq!(w.only_form(), None, "casa or casar");
+        assert_eq!(w.forms.iter().map(|f| f.description.as_str()).collect::<Vec<_>>(), ["plural of casa", "second-person singular present of casar"]);
+        assert!(!w.headword && w.entries.len() == 1, "the surname is shown, but doesn't count");
+
+        let w = word(&conn, "puesto");
+        assert_eq!((w.only_form(), w.headword, w.forms.len()), (None, true, 1), "a noun, and a form of poner; not of ponerla");
+        assert_eq!(w.meaning()[0].glossary, ["position"]);
+
+        assert_eq!(word(&conn, "dándote").forms[0].description, "gerund of dar, with te attached");
+        assert_eq!(word(&conn, "dándote").only_form(), Some("dar"));
+        assert_eq!(word(&conn, "dándotela").forms[0].description, "gerund of dar, with te and la attached");
+        let w = word(&conn, "oblamos");
+        assert_eq!((w.only_form(), w.meaning()[0].term.as_str()), (Some("oblar"), "hablar"), "a variant is explained by the usual spelling");
+        let w = word(&conn, "hablar");
+        assert!(w.headword && w.forms.is_empty() && w.entries.len() == 2);
+        // Extensions get a readable line for an entry that only links.
+        let raw = lookup(&conn, "es", "casas", 5).unwrap();
+        assert!(raw.iter().any(|r| r.glossary == ["casa: plural"]));
+    }
+
+    #[test]
+    fn old_indexes_are_built_again_in_place_or_ask_to_be_imported_again() {
+        use alst_core::media::MediaDir;
+        let media = MediaDir::new(std::env::temp_dir().join(format!("alst-dict-old-{}", alst_core::store::new_id())));
+        let (hash, _) = media.put_bytes(&es_en(), 1 << 28).unwrap();
+        let mut conn = alst_core::db::open_in_memory().unwrap();
+        let kept = import(&mut conn, &es_en(), "es", 1).unwrap().id;
+        set_source(&mut conn, kept, &hash).unwrap();
+        set_enabled(&conn, kept, false).unwrap();
+        import(&mut conn, &es_es(), "es", 2).unwrap();
+        // As an older version left them; and one interrupted half-way.
+        conn.execute_batch(
+            "UPDATE local_dict_dicts SET format = 0;
+             UPDATE local_dict_entries SET data = '', glossary = '[\"Grammar\"]';
+             INSERT INTO local_dict_dicts (title, language, imported_at, building) VALUES ('half', 'es', 3, 1);
+             INSERT INTO local_dict_entries (dict_id, term, term_lc, glossary) VALUES (last_insert_rowid(), 'gato', 'gato', '[\"half\"]');",
+        )
+        .unwrap();
+        assert!(lookup(&conn, "es", "gato", 5).unwrap().is_empty(), "an unfinished dictionary is not used");
+        let row = alst_core::DictionaryRow { id: hash.clone(), title: "es-en".into(), revision: None, language: "es".into(), media_hash: hash, enabled: true };
+        let r = reconcile(&mut conn, std::slice::from_ref(&row), &[], &media).unwrap();
+        assert_eq!((r.imported, r.errors), (vec!["es-en".to_string()], vec![]));
+        let all = list(&conn).unwrap();
+        assert_eq!(all.iter().map(|d| (d.title.as_str(), d.enabled, d.needs_reimport)).collect::<Vec<_>>(), [("es-en", false, false), ("es-es", true, true)]);
+        assert!(reconcile(&mut conn, std::slice::from_ref(&row), &[], &media).unwrap().imported.is_empty());
+        assert_eq!(conn.query_row("SELECT count(*) FROM local_dict_entries WHERE dict_id NOT IN (SELECT id FROM local_dict_dicts WHERE building = 0)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+
+        // The user imports the other one again: it replaces the old index.
+        let again = import(&mut conn, &es_es(), "es", 9).unwrap().id;
+        set_source(&mut conn, again, "archive").unwrap();
+        let all = list(&conn).unwrap();
+        assert_eq!(all.iter().map(|d| (d.title.as_str(), d.needs_reimport)).collect::<Vec<_>>(), [("es-en", false), ("es-es", false)]);
     }
 }

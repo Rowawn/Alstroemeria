@@ -38,6 +38,9 @@ struct Declarative {
     /// Path (inside the extension) of a deinflection rule file, SPEC §16.5.
     #[serde(default)]
     deinflection: Option<String>,
+    /// Path of a form description table, SPEC §7.
+    #[serde(default)]
+    form_descriptions: Option<String>,
 }
 
 /// What identifies a unit as a term (SPEC §16.3).
@@ -93,6 +96,8 @@ pub struct LanguageDef {
     pub term_key: TermKey,
     /// Relative path of the deinflection rules inside the extension, if the language has any.
     pub deinflection: Option<String>,
+    /// Relative path of the table that words form descriptions (SPEC §7), if the language has its own.
+    pub form_descriptions: Option<String>,
     /// Identifies this definition and engine build, for caches keyed on tokenizer output (SPEC §5.3).
     pub fingerprint: String,
     /// `None` for the regex engine, else the morphological engine (ja/ko).
@@ -141,6 +146,7 @@ impl LanguageDef {
             lookup_urls: m.declarative.lookup_urls,
             term_key: m.declarative.term_key,
             deinflection: m.declarative.deinflection,
+            form_descriptions: m.declarative.form_descriptions,
             fingerprint: fingerprint(json, morph),
             morph,
             word,

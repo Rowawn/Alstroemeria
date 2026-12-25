@@ -225,16 +225,32 @@ pub fn language_defs(registry: &Registry, store: &Store) -> Result<Vec<LanguageD
 }
 
 /// Deinflection rules (SPEC §16.5) of the enabled language extensions that ship them, by language id.
-pub fn deinflectors(registry: &Registry, store: &Store) -> Result<std::collections::HashMap<String, alst_text::deinflect::Deinflector>> {
+pub fn deinflectors(registry: &Registry, store: &Store) -> Result<HashMap<String, alst_text::deinflect::Deinflector>> {
+    language_files(registry, store, |d| d.deinflection.as_deref(), |json| alst_text::deinflect::Deinflector::from_json(json).map_err(|e| e.to_string()))
+}
+
+/// Form description tables (SPEC §7) of the enabled language extensions that ship them, by language id.
+pub fn form_tables(registry: &Registry, store: &Store) -> Result<HashMap<String, alst_dict::FormTable>> {
+    language_files(registry, store, |d| d.form_descriptions.as_deref(), alst_dict::FormTable::from_json)
+}
+
+/// Read the data file each enabled language extension names with `path`.
+fn language_files<T>(
+    registry: &Registry,
+    store: &Store,
+    path: impl Fn(&LanguageDef) -> Option<&str>,
+    parse: impl Fn(&str) -> std::result::Result<T, String>,
+) -> Result<HashMap<String, T>> {
     let states = user_states(store)?;
-    let mut out = std::collections::HashMap::new();
+    let mut out = HashMap::new();
     for e in registry.all().filter(|e| e.manifest.kind == Kind::Language && states.get(&e.manifest.id).is_none_or(|s| s.enabled)) {
-        let def = LanguageDef::from_manifest(&e.raw).map_err(|err| Error::Manifest(format!("{}: {err}", e.manifest.id)))?;
-        let Some(path) = &def.deinflection else { continue };
+        let bad = |err: String| Error::Manifest(format!("{}: {err}", e.manifest.id));
+        let def = LanguageDef::from_manifest(&e.raw).map_err(|err| bad(err.to_string()))?;
+        let Some(path) = path(&def) else { continue };
         let (bytes, _) = registry.read_file(&e.manifest.id, path)?;
-        let json = String::from_utf8(bytes).map_err(|_| Error::Manifest(format!("{}: {path} is not UTF-8", e.manifest.id)))?;
-        let rules = alst_text::deinflect::Deinflector::from_json(&json).map_err(|err| Error::Manifest(format!("{}: {err}", e.manifest.id)))?;
-        out.insert(def.id, rules);
+        let json = String::from_utf8(bytes).map_err(|_| bad(format!("{path} is not UTF-8")))?;
+        let parsed = parse(&json).map_err(bad)?;
+        out.insert(def.id, parsed);
     }
     Ok(out)
 }
@@ -823,6 +839,10 @@ mod tests {
         assert!(!ids.contains(&"es".to_string()));
         let rules = deinflectors(&f.registry, &f.store).unwrap();
         assert!(rules.contains_key("ja") && !rules.contains_key("ko") && !rules.contains_key("es"));
+        let tables = form_tables(&f.registry, &f.store).unwrap();
+        assert!(!tables.contains_key("es"), "disabled above");
+        f.store.set_ext_state("lang.es", Some(true), None, None).unwrap();
+        assert_eq!(form_tables(&f.registry, &f.store).unwrap()["es"].wordings().len(), 2);
         assert!(!rules["ja"].deinflect("食べさせられた").iter().all(|c| c.text != "食べる"));
     }
 

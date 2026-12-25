@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { toast } from "./notify.svelte";
-  import { api, lookupHref, STATUSES, statusLabel, type Language, type ScanResult, type TermView } from "./api";
+  import { api, lookupHref, STATUSES, statusLabel, type DictResult, type Language, type ScanResult, type TermView } from "./api";
   import type { LookupSection } from "./ext/types";
+  import DictEntry from "./DictEntry.svelte";
   import PitchGraph from "./PitchGraph.svelte";
+  import { sameTerm, withParent, withSense } from "./words";
 
   let { language, text, sentence, scanText = "", lookupSections, commands, onCommand, onSaved, onClose, onExtend }: {
     language: Language;
@@ -29,6 +31,8 @@
   let translation = $state("");
   let notes = $state("");
   let parents = $state<string[]>([]);
+  /** The parent the app put in, until it is saved. */
+  let proposed = $state("");
   let newParent = $state("");
   let error = $state("");
   /** Feedback of the last save: shown beside the button until the next edit. */
@@ -49,6 +53,8 @@
         translation = v.term?.translation ?? "";
         notes = v.term?.notes ?? "";
         parents = v.term?.parents.map((p) => p.text) ?? [];
+        proposed = v.proposedParent ?? "";
+        if (proposed) parents = [proposed];
         error = "";
         saveState = "";
         lookupSections?.(v)
@@ -106,6 +112,7 @@
       if (!here()) return false;
       if (n === saves) {
         status = t.status;
+        proposed = "";
         saveState = at === edits ? "saved" : "";
       }
       return true;
@@ -119,16 +126,22 @@
     }
   }
 
-  function addParent() {
-    const p = newParent.trim();
-    if (p && !parents.includes(p)) parents = [...parents, p];
+  function addParent(text = newParent) {
+    parents = withParent(parents, text);
     edited();
-    newParent = "";
+    if (text === newParent) newParent = "";
   }
-
-  const useDefinition = (g: string) => {
+  function removeParent(text: string) {
+    parents = parents.filter((x) => x !== text);
+    if (text === proposed) proposed = "";
     edited();
-    translation = translation ? `${translation}; ${g.split("\n")[0]}` : g.split("\n")[0];
+  }
+  /** Dictionary forms that could be the parent but aren't one yet. */
+  const suggestions = $derived((tv?.forms ?? []).filter((f) => !parents.some((p) => sameTerm(p, f.term))));
+
+  const useDefinition = (sense: string) => {
+    edited();
+    translation = withSense(translation, sense);
   };
 </script>
 
@@ -137,6 +150,7 @@
   <button onclick={onClose} aria-label="Close">✕</button>
 </div>
 {#if tv?.seenAs}<p class="muted small">seen as <span lang={language.id}>{tv.seenAs}</span></p>{/if}
+{#each tv?.forms ?? [] as f (f.term)}<p class="form" lang={language.formWording}>{f.description}</p>{/each}
 {#if tv && tv.wordCount > 1}<p class="muted">Phrase of {tv.wordCount} words</p>{/if}
 <p class="sentence muted">{sentence}</p>
 <div class="row">
@@ -163,9 +177,13 @@
   Parents
   <div class="row chips">
     {#each parents as p (p)}
-      <span class="chip">{p} <button class="x" onclick={() => (edited(), (parents = parents.filter((x) => x !== p)))}>✕</button></span>
+      <span class="chip" class:proposed={p === proposed}><span lang={language.id}>{p}</span> <button class="x" aria-label={`Remove ${p}`} onclick={() => removeParent(p)}>✕</button></span>
+    {/each}
+    {#each suggestions as f (f.term)}
+      <button class="chip suggestion" title={f.description} onclick={() => addParent(f.term)}>＋ <span lang={language.id}>{f.term}</span></button>
     {/each}
   </div>
+  {#if proposed}<p class="muted small">Saved with the word when you pick a status.</p>{/if}
   <div class="row">
     <input
       placeholder="Add parent term"
@@ -173,7 +191,7 @@
       oninput={edited}
       onkeydown={(e) => e.key === "Enter" && (e.preventDefault(), addParent())}
     />
-    <button onclick={addParent}>Add</button>
+    <button onclick={() => addParent()}>Add</button>
   </div>
 </div>
 <div class="row actions">
@@ -223,34 +241,28 @@
           {r.matched}{#if r.reasons.length} ← {r.lemma} ({r.reasons.join(", ")}){/if}
         </div>
         {#each r.entries as e, j (j)}
-          <div class="muted small">{e.dictTitle}</div>
-          <strong lang={language.id}>{e.term}</strong>{#if e.reading} <span class="muted" lang={language.id}>{e.reading}</span>{/if}
-          {#each e.glossary as g}
-            <div class="gloss">
-              <button class="use" onclick={() => useDefinition(g)} title="Add to translation">＋</button>
-              <span>{g}</span>
-            </div>
-          {/each}
+          <DictEntry entry={e} language={language.id} onUse={useDefinition} />
         {/each}
       </div>
     {/each}
   </div>
-{:else if tv?.dict.length}
+{:else if tv && (tv.entries.length || tv.forms.length)}
   <div class="dict">
-    {#each tv.dict as r, i (i)}
-      <div class="entry">
-        <div class="muted small">{r.dictTitle}</div>
-        <strong>{r.term}</strong>{#if r.reading} <span class="muted">{r.reading}</span>{/if}
-        {#each r.glossary as g}
-          <div class="gloss">
-            <button class="use" onclick={() => useDefinition(g)} title="Add to translation">＋</button>
-            <span>{g}</span>
-          </div>
-        {/each}
-      </div>
+    {#if tv.headword}{@render own(tv.entries)}{/if}
+    {#each tv.forms as f (f.term)}
+      {#if tv.headword || tv.forms.length > 1}<div class="muted small" lang={language.formWording}>{f.description}</div>{/if}
+      {@render own(f.entries)}
+      {#if !f.entries.length}<p class="muted small">No definition of <span lang={language.id}>{f.term}</span> in your dictionaries.</p>{/if}
     {/each}
+    {#if !tv.headword}{@render own(tv.entries)}{/if}
   </div>
 {/if}
+
+{#snippet own(entries: DictResult[])}
+  {#each entries as r, i (i)}
+    <div class="entry"><DictEntry entry={r} language={language.id} onUse={useDefinition} /></div>
+  {/each}
+{/snippet}
 
 <style>
   .head {
@@ -306,14 +318,24 @@
   .s5 {
     background: var(--s5);
   }
+  .chips {
+    margin: 0.3rem 0;
+  }
   .chip {
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 12px;
     padding: 0 0.5rem;
   }
-  .x,
-  .use {
+  .chip.proposed,
+  .chip.suggestion {
+    border-style: dashed;
+  }
+  .form {
+    margin: 0.1rem 0;
+    font-size: 0.9rem;
+  }
+  .x {
     border: none;
     padding: 0 0.3rem;
     background: transparent;
@@ -336,11 +358,5 @@
   }
   .linkbtn {
     margin: 0.2rem 0.3rem 0.2rem 0;
-  }
-  .gloss {
-    display: flex;
-    gap: 0.2rem;
-    white-space: pre-line;
-    font-size: 0.9rem;
   }
 </style>

@@ -17,6 +17,7 @@ pub(crate) fn reload(state: &AppState) -> Res<()> {
     reg.compute_blocked(&store.native_approved().map_err(err)?, &state.data_dir);
     *state.languages.write().map_err(err)? = host::language_defs(&reg, &store).map_err(err)?;
     *state.deinflectors.write().map_err(err)? = host::deinflectors(&reg, &store).map_err(err)?;
+    *state.form_tables.write().map_err(err)? = host::form_tables(&reg, &store).map_err(err)?;
     Ok(())
 }
 

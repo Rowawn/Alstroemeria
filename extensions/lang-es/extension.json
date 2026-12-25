@@ -15,6 +15,7 @@
     "exceptions": ["Sr.", "Sra.", "Srta.", "Dr.", "Dra.", "EE.UU.", "etc.", "p. ej."],
     "charSubstitutions": { "’": "'" },
     "rtl": false,
+    "formDescriptions": "form-descriptions.json",
     "lookupUrls": [
       { "name": "WordReference", "url": "https://www.wordreference.com/es/en/translation.asp?spen=###" },
       { "name": "SpanishDict", "url": "https://www.spanishdict.com/translate/###" },
