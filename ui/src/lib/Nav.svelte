@@ -165,8 +165,15 @@
       display: none;
     }
     header {
+      grid-template-columns: auto 1fr auto;
       padding-left: var(--sp-4);
       padding-right: var(--sp-4);
+    }
+    nav {
+      justify-content: center;
+    }
+    nav button {
+      padding: 0 var(--sp-2);
     }
   }
 
