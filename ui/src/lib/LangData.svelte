@@ -53,7 +53,7 @@
 
 <style>
   .card {
-    border: 1px solid var(--border, #8884);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 0.75rem 1rem;
     margin: 0.75rem 0;

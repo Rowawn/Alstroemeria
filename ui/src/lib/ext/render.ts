@@ -20,7 +20,10 @@ export function hintStyle(h: MergedHints | undefined): string {
 /** CSS custom properties panels receive so they match the app's light/dark theme (SPEC §6.9.7). */
 export function themeVariables(): Record<string, string> {
   const style = getComputedStyle(document.documentElement);
-  const names = ["bg", "fg", "muted", "panel", "border", "accent", "s0", "s1", "s2", "s3", "s4", "s5"];
+  const names = [
+    "bg", "fg", "muted", "panel", "raised", "border", "ctl-line", "accent", "on-accent", "soft", "ok", "warn", "danger", "on-danger",
+    "s0", "s1", "s2", "s3", "s4", "s5",
+  ];
   const roles = [
     "noun", "verb", "adjective", "adverb", "particle", "function", "name",
     "accent-high", "accent-low", "accent-drop", "accent-heiban", "accent-atamadaka", "accent-nakadaka", "accent-odaka",

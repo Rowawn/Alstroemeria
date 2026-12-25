@@ -16,7 +16,7 @@
     justify-content: space-between;
     gap: 0.5rem 1rem;
     align-items: flex-start;
-    border: 1px solid var(--border, #8886);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 0.5rem 0.75rem;
     margin-bottom: 0.75rem;

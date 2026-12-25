@@ -1,8 +1,8 @@
 :root { color-scheme: light dark; }
 * { box-sizing: border-box; }
-body { font: 15px system-ui, sans-serif; margin: 0; padding: 8px; background: var(--panel, #fff); color: var(--fg, #222); }
+body { font: var(--t-m, 15px)/1.45 var(--ui, system-ui, sans-serif); margin: 0; padding: 8px; background: var(--bg, #fff); color: var(--fg, #222); }
 .muted { color: var(--muted, #777); }
-.error { color: var(--role-warn, #b00020); }
+.error { color: var(--danger, #b00020); }
 nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 /* The button grows to the left over the tabs while it says something, so the card below never moves. */
 .speaker-slot { position: relative; margin-left: auto; width: 52px; height: 40px; }
@@ -14,9 +14,12 @@ nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .speaker.pulse > * { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .speaker.pulse > * { animation: none; } }
-button, select, input, textarea { font: inherit; color: inherit; background: var(--bg, #fafafa); border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 8px 12px; min-height: 40px; }
+button, select, input, textarea { font: inherit; color: inherit; background: var(--panel, #fafafa); border: 1px solid var(--ctl-line, #ccc); border-radius: var(--r-ctl, 6px); padding: 8px 12px; min-height: 40px; }
 button { cursor: pointer; }
-button.primary, button.on { background: var(--accent, #3b6fd4); color: #fff; border-color: transparent; }
+button:hover:not(:disabled) { background: var(--raised, #eee); }
+:focus-visible { outline: 2px solid var(--accent, #3b6fd4); outline-offset: 2px; }
+button.primary, button.primary:hover:not(:disabled) { background: var(--accent, #3b6fd4); color: var(--on-accent, #fff); border-color: transparent; }
+button.on, button.on:hover:not(:disabled) { background: var(--soft, #dde6fa); border-color: var(--accent, #3b6fd4); }
 button:disabled { opacity: .5; cursor: default; }
 textarea { width: 100%; resize: vertical; }
 input[type=text], input[type=number], input[type=search], select { width: 100%; }
@@ -29,7 +32,7 @@ td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
 tr.click { cursor: pointer; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .grow { flex: 1; min-width: 8rem; }
-.card-frame { width: 100%; height: 55vh; min-height: 240px; border: 1px solid var(--border, #ddd); border-radius: 8px; background: var(--panel, #fff); }
+.card-frame { margin-top: 8px; width: 100%; height: 55vh; min-height: 240px; border: 1px solid var(--border, #ddd); border-radius: 8px; background: var(--panel, #fff); }
 .rate { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
 .rate button { padding: 10px 4px; display: grid; gap: 2px; justify-items: center; }
 .rate small { opacity: .8; }
@@ -38,7 +41,7 @@ tr.click { cursor: pointer; }
 .chart { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin: 6px 0 14px; }
 .chart > div { flex: 1; display: flex; align-items: flex-end; }
 .chart .bar { width: 100%; }
-.dialog { border: 1px solid var(--border, #ccc); border-radius: 8px; padding: 12px; margin: 8px 0; background: var(--bg, #fafafa); }
+.dialog { border: 1px solid var(--border, #ccc); border-radius: var(--r-box, 8px); padding: 12px; margin: 8px 0; background: var(--panel, #fafafa); }
 .counts span { margin-right: 10px; font-variant-numeric: tabular-nums; }
 .new { color: var(--role-info, #1565c0); }
 .lrn { color: var(--role-warn, #b00020); }
@@ -47,7 +50,7 @@ h3 { margin: 14px 0 6px; }
 td.acts { text-align: right; }
 td.acts button { margin-top: 2px; }
 td.acts button { min-height: 32px; padding: 4px 8px; margin-left: 4px; font-size: 13px; }
-button.danger { background: var(--role-warn, #b00020); color: #fff; border-color: transparent; }
+button.danger, button.danger:hover:not(:disabled) { background: var(--danger, #b00020); color: var(--on-danger, #fff); border-color: transparent; }
 .held h3 { margin-top: 0; }
 .held-word { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: 4px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border, #ddd); }
 .held-word .row { flex-wrap: nowrap; }

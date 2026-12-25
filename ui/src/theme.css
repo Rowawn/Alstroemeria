@@ -1,12 +1,46 @@
-/* The app's colours, in one place. The shell also puts this file at the top of every extension page
+/* The app's look, in one place: colours, spacing, type, corners. Screens use these names, never values of their own, so a
+   new look is a change here and in app.css (shared controls). The names are in SPEC §3.1. The shell also puts this file at the top of every extension page
    (src-tauri/src/ext.rs, SPEC §6.9.7), so keep it to custom properties and `color-scheme` on `:root`. */
 :root {
-  --bg: #fafafa;
-  --fg: #222;
-  --muted: #777;
-  --panel: #fff;
-  --border: #d9d9d9;
-  --accent: #3b6fd4;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 40px;
+  --t-xs: 12px;
+  --t-s: 13.5px;
+  --t-m: 15px;
+  --t-l: 19px;
+  --t-xl: 25px;
+  --r-ctl: 8px;
+  --r-box: 12px;
+  --ctl-h: 36px;
+  /* The app's own text, and text to read. */
+  --ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --read: "Iowan Old Style", Charter, "Palatino Linotype", "Noto Serif", Georgia, serif;
+
+  --bg: #f7f5f8;
+  --panel: #ffffff;
+  --raised: #eeebf1;
+  --border: #dad5df;
+  --ctl-line: #857d8f;
+  --fg: #241f29;
+  --muted: #625a6b;
+  --accent: #9a2863;
+  --on-accent: #ffffff;
+  --soft: #f8e0ec;
+  --ok: #276b31;
+  --warn: #a33f10;
+  --danger: #b3261e;
+  --on-danger: #ffffff;
+  --shade: rgba(36, 31, 41, 0.45);
+  --shadow: 0 10px 30px rgba(36, 31, 41, 0.2);
+  /* Covers, one per type of item. White text goes on them in both themes. */
+  --c-teal: #1f5a5c;
+  --c-ochre: #76500f;
+  --c-plum: #6d3058;
+  --c-indigo: #38447d;
   --s0: #cfe0ff;
   --s1: #ffc2b8;
   --s2: #ffd9a8;
@@ -38,18 +72,34 @@
   --role-c6: #a0307a;
   color-scheme: light dark;
 }
+/* Fingers need more room. Same widths as the frame's phone layout (app.css). */
+@media (max-width: 760px) {
+  :root {
+    --ctl-h: 44px;
+  }
+}
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #17181b;
-    --fg: #e6e6e6;
-    --muted: #999;
-    --panel: #212327;
-    --border: #3a3d43;
-    --accent: #7ba3f0;
+    --bg: #151417;
+    --panel: #1f1d22;
+    --raised: #2b2830;
+    --border: #3a3640;
+    --ctl-line: #7d7687;
+    --fg: #edeaef;
+    --muted: #aea7b5;
+    --accent: #ea92be;
+    --on-accent: #2b0a1b;
+    --soft: #40263a;
+    --ok: #8fcf97;
+    --warn: #ffb28f;
+    --danger: #ff9a90;
+    --on-danger: #3a0905;
+    --shade: rgba(0, 0, 0, 0.6);
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
     --s0: #28406e;
     --s1: #7a3a32;
     --s2: #7a5a2c;
-    --s3: #6e6a28;
+    --s3: #625e22;
     --s4: #4c5f2c;
     --s5: #2f5a38;
     --role-noun: #7db4f0;
