@@ -38,6 +38,9 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- When a word was put in review on one device while another saved its parent, its card stayed behind with its history, and was never shown. It now
+  joins the parent's card with every answer. Cards already left behind are repaired at start.
+- Some words listed as needing a meaning stayed there after one was typed.
 - "Open in reader" on a review card goes to the sentence instead of the beginning of the text.
 - A status picked just after extending a selection could be saved for the shorter one.
 - Review cards show example sentences from your library; until now only mined ones appeared.

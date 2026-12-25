@@ -1145,7 +1145,10 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
   joins the card of its new parent if there is one. **History is never dropped:** moving to a card appends the event `review.merge`
   `{from}` on it and tombstones the old card. The replay of a card also reads the events of the cards merged into it: all of them while
   the old card is gone (so late answers from another device count), those before the merge if it is in use again.
-  After a sync and at start, `link::follow_parents` brings links in line with the saved parents; all devices get the same result.
+  After a sync and at start, `link::follow_parents` brings links in line with the saved parents, and cards in line with the links:
+  cards of a concept no word is learned with go to the concept its word points at now, if that is another one (they were made on a device that didn't know of the
+  new parent), and if two devices each moved a card into the other's, one card comes back. All devices get the same result, and a
+  second run changes nothing. A property test covers this.
 - Each concept card shows one sentence. Built-in templates: **recognition** (sentence with the word
   highlighted → meaning, reading, the full sentence and its source) and **production** (meaning plus
   the sentence with the word blanked → word). Production is off by default per deck.
@@ -1169,8 +1172,8 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
 - **Meaning (M12).** Adding a word to review (in any of these ways) gives its dictionary form a translation if that has none:
   the first sense of the first dictionary in the user's order that has one, skipping dictionaries that must be imported again and words
   with several dictionary forms. A translation the user wrote is never changed. A New word becomes status 1.
-- **Held back (M12).** A card with nothing to show as its answer is in no queue and no due count: a concept card when none of the
-  word's forms has a translation, or one of the app's own notes without a meaning (imported notes never). The Review screen
+- **Held back (M12).** A card with nothing to show as its answer is in no queue and no due count: a concept card when neither the word
+  itself nor any form that shares the card has a translation (the same rule that picks what the answer shows), or one of the app's own notes without a meaning (imported notes never). The Review screen
   lists these words above the decks with a field for the meaning and, if there is one, the dictionary's sense as a suggestion to accept.
   Whether a card is held back is worked out when the queue is built, not stored, so any way of adding a meaning releases it.
 - **Sentence mining:** the "Mine sentence" term action captures the word and its whole sentence (with

@@ -9,7 +9,7 @@ use alst_core::{Store, Term, TermPatch};
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A dictionary form, ready to be stored as a term.
 pub struct Form {
@@ -146,10 +146,11 @@ pub fn parents_changed(store: &mut Store, term_id: &str, words: &dyn Words) -> R
     Ok(())
 }
 
-/// Bring the links of terms with a saved parent in line with it, after a sync or an update of the app. Every device
-/// reaches the same result, so it doesn't matter which of them does it. Returns how many terms moved.
+/// Bring the links of terms with a saved parent in line with it, and cards in line with the links, after a sync or an
+/// update of the app. Every device reaches the same result, so it doesn't matter which of them does it, or if several do.
+/// Returns how many terms and concepts moved.
 pub fn follow_parents(store: &mut Store) -> Result<usize> {
-    let sql = "SELECT DISTINCT t.id FROM term_parents p JOIN terms t ON t.id = p.term_id WHERE p.deleted = 0 AND t.deleted = 0 AND t.concept_id IS NOT NULL";
+    let sql = "SELECT DISTINCT t.id FROM term_parents p JOIN terms t ON t.id = p.term_id WHERE p.deleted = 0 AND t.deleted = 0 AND t.concept_id IS NOT NULL ORDER BY t.id";
     let mut n = 0;
     for id in ids(store, sql, [])? {
         let term = store.get_term(&id)?;
@@ -160,7 +161,95 @@ pub fn follow_parents(store: &mut Store) -> Result<usize> {
             n += 1;
         }
     }
+    Ok(n + revive_lost(store)? + gather_strays(store)?)
+}
+
+/// Two devices can each move a card into the other's (opposite parents set offline), which leaves neither. Bring one back;
+/// it counts the history of both. Cards that a user deleted stay deleted.
+fn revive_lost(store: &mut Store) -> Result<usize> {
+    // Moving a card deletes it at once; a deletion long after a move was the user's.
+    let sql = "SELECT json_extract(e.payload, '$.from') AS card, e.subject_id, c.deleted,
+                 EXISTS (SELECT 1 FROM _changes h JOIN events m ON m.type = 'review.merge' AND json_extract(m.payload, '$.from') = h.row_id
+                         WHERE h.tbl = 'cards' AND h.col = 'deleted' AND h.row_id = c.id AND m.site_id = h.site_id
+                           AND h.hlc > m.hlc AND (h.hlc >> 16) - (m.hlc >> 16) < 10000)
+               FROM events e JOIN cards c ON c.id = card WHERE e.type = 'review.merge' ORDER BY card";
+    let mut into: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut moved: BTreeSet<String> = BTreeSet::new();
+    {
+        let mut stmt = store.read_conn().prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let card: String = r.get(0)?;
+            into.entry(card.clone()).or_default().push(r.get(1)?);
+            if r.get::<_, i64>(2)? == 1 && r.get(3)? {
+                moved.insert(card);
+            }
+        }
+    }
+    let reach = |from: &str| {
+        let mut out = vec![from.to_string()];
+        let mut i = 0;
+        while i < out.len() {
+            for to in into.get(&out[i]).into_iter().flatten() {
+                if !out.contains(to) {
+                    out.push(to.clone());
+                }
+            }
+            i += 1;
+        }
+        out
+    };
+    let mut back: BTreeSet<String> = BTreeSet::new();
+    for card in &moved {
+        let heirs = reach(card);
+        // Only where every one of them was moved on is there no card left.
+        if heirs.iter().all(|h| moved.contains(h)) {
+            back.extend(heirs.into_iter().min_by_key(|h| (reach(h).len(), h.clone())));
+        }
+    }
+    for card in &back {
+        store.srs_put("cards", card, &[])?;
+        let note: Option<String> = store.read_conn().query_row("SELECT note_id FROM cards WHERE id = ?1", [card], |r| r.get(0))?;
+        if let Some(n) = note {
+            store.srs_put("notes", &n, &[])?;
+        }
+    }
+    replay::replay_with_heirs(store, &back.iter().cloned().collect::<Vec<_>>())?;
+    Ok(back.len())
+}
+
+/// Cards whose word has moved to another concept without them follow it: they were made on a device that didn't know of
+/// the move, by one that didn't know of the cards, or the app stopped halfway.
+fn gather_strays(store: &mut Store) -> Result<usize> {
+    let sql = "SELECT id FROM concepts WHERE kind = 'lexeme'
+                 AND id IN (SELECT concept_id FROM cards WHERE deleted = 0 UNION SELECT concept_id FROM notes WHERE deleted = 0)
+                 AND id NOT IN (SELECT concept_id FROM terms WHERE concept_id IS NOT NULL AND deleted = 0 AND status != 0) ORDER BY id";
+    let mut n = 0;
+    for old in ids(store, sql, [])? {
+        let mut path = vec![old.clone()];
+        let target = loop {
+            match moved_to(store, &path[path.len() - 1])? {
+                Some(next) if path.contains(&next) => break None, // a loop: they stay where they are
+                Some(next) => path.push(next),
+                None => break path.pop().filter(|t| *t != old),
+            }
+        };
+        if let Some(new) = target {
+            n += settle(store, &old, &new, &[])? as usize;
+        }
+    }
     Ok(n)
+}
+
+/// Where the word a concept is named after belongs now, if that is another concept and no word is learned with this one.
+fn moved_to(store: &Store, cid: &str) -> Result<Option<String>> {
+    // The word itself decides, or else one it is the lemma of (a learned one first).
+    let sql = "SELECT t.concept_id FROM concepts k JOIN terms t ON t.language = k.language AND (t.text_lc = k.key OR lower(t.lemma) = k.key)
+               WHERE k.id = ?1 AND t.deleted = 0 AND t.concept_id IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM terms l WHERE l.concept_id = k.id AND l.deleted = 0 AND l.status != 0)
+               ORDER BY t.text_lc != k.key, t.status = 0, t.id LIMIT 1";
+    let at: Option<String> = store.read_conn().query_row(sql, [cid], |r| r.get(0)).optional()?;
+    Ok(at.filter(|c| c != cid))
 }
 
 /// Point a term and the forms under it at a concept, and settle the cards of the concepts they leave.
@@ -193,13 +282,14 @@ fn point(store: &mut Store, term_id: &str, cid: &str) -> Result<()> {
 }
 
 /// `moved` left the concept `old` for `new`. If no other form is being learned with the old cards, these move along;
-/// otherwise they stay, and the moved words get a card of their own.
-fn settle(store: &mut Store, old: &str, new: &str, moved: &[String]) -> Result<()> {
+/// otherwise they stay, and the moved words get a card of their own. Returns whether anything moved.
+fn settle(store: &mut Store, old: &str, new: &str, moved: &[String]) -> Result<bool> {
     let cards = cards_of_concept(store, old)?;
     let stay: i64 = store.read_conn().query_row("SELECT count(*) FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status != 0", [old], |r| r.get(0))?;
+    let mut any = false;
     if stay == 0 {
         for c in &cards {
-            move_card(store, c, old, new)?;
+            any |= move_card(store, c, old, new)?;
         }
     }
     for n in ids(store, "SELECT id FROM notes WHERE concept_id = ?1 AND deleted = 0", [old])? {
@@ -207,6 +297,7 @@ fn settle(store: &mut Store, old: &str, new: &str, moved: &[String]) -> Result<(
         // The app's own vocabulary note belongs to the word it was made for, a mined sentence to the form in it.
         if n != vocab_note_id(old) && (stay == 0 || term.is_some_and(|t| moved.contains(&t))) {
             store.srs_update("notes", &n, &[("concept_id", Value::Text(new.to_string()))])?;
+            any = true;
         }
     }
     let mut learning = false;
@@ -216,7 +307,7 @@ fn settle(store: &mut Store, old: &str, new: &str, moved: &[String]) -> Result<(
     if stay > 0 && learning && !cards.is_empty() && cards_of_concept(store, new)?.is_empty() {
         concept::create_cards(store, new)?;
     }
-    Ok(())
+    Ok(any)
 }
 
 pub fn vocab_note_id(concept: &str) -> String {
@@ -225,7 +316,8 @@ pub fn vocab_note_id(concept: &str) -> String {
 
 /// Replace a card by the one of another concept. The history is not copied: a `review.merge` event tells the replay to
 /// read the old card's too (`replay::history`), so nothing is lost or counted twice, and the old card can come back.
-fn move_card(store: &mut Store, card: &str, old: &str, new: &str) -> Result<()> {
+/// Returns false for a card that stays with its own note.
+fn move_card(store: &mut Store, card: &str, old: &str, new: &str) -> Result<bool> {
     type Row = (Option<String>, String, i64, Option<String>, i64, i64);
     let (note, deck, ord, dir, suspended, buried): Row = store.read_conn().query_row(
         "SELECT note_id, deck_id, ord, direction, suspended, buried_until FROM cards WHERE id = ?1",
@@ -234,7 +326,7 @@ fn move_card(store: &mut Store, card: &str, old: &str, new: &str) -> Result<()> 
     )?;
     let target = match (&note, &dir) {
         (Some(n), _) if *n == vocab_note_id(old) => concept::ensure_vocab_card(store, new, &deck)?.0,
-        (Some(_), _) => return Ok(()), // a card with its own sentence: only its note's concept changes
+        (Some(_), _) => return Ok(false), // a card with its own sentence: only its note's concept changes
         (None, dir) => {
             let dir = dir.as_deref().unwrap_or("recognition");
             let id = concept_card_id(new, dir);
@@ -265,5 +357,6 @@ fn move_card(store: &mut Store, card: &str, old: &str, new: &str) -> Result<()> 
     if let Some(n) = note {
         store.srs_delete("notes", &n)?;
     }
-    replay::replay_card(store, &target)
+    replay::replay_with_heirs(store, &[card.to_string(), target])?;
+    Ok(true)
 }

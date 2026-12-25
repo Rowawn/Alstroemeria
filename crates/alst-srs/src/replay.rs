@@ -12,12 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Install the replay hook on a store. Every store that applies synced batches must call this.
 pub fn attach(store: &mut Store) {
-    store.set_replay_hook(Box::new(|s, ids| {
-        for id in with_heirs(s, ids)? {
-            replay_card(s, &id)?;
-        }
-        Ok(())
-    }));
+    store.set_replay_hook(Box::new(replay_with_heirs));
 }
 
 fn cache_of(s: &CardState) -> CardCache {
@@ -139,7 +134,7 @@ pub fn fold(card_id: &str, events: Vec<CardEvent>, policy: &dyn sched::Policy, c
 /// A card's events, with those of the cards that were merged into it (`review.merge`, see `link`). While a merged card is
 /// gone all its events count, also ones that arrive late from another device. If it is back in use, only those from
 /// before the merge do.
-fn history(store: &Store, card_id: &str) -> Result<Vec<CardEvent>> {
+pub fn history(store: &Store, card_id: &str) -> Result<Vec<CardEvent>> {
     let mut out: HashMap<String, CardEvent> = HashMap::new();
     let mut done: HashMap<String, i64> = HashMap::new();
     let mut todo = vec![(card_id.to_string(), i64::MAX)];
@@ -177,6 +172,14 @@ fn with_heirs(store: &Store, ids: &[String]) -> Result<Vec<String>> {
         i += 1;
     }
     Ok(out)
+}
+
+/// `replay_card` for cards whose events changed or that came or went, and for the ones that count their history.
+pub fn replay_with_heirs(store: &mut Store, ids: &[String]) -> Result<()> {
+    for id in with_heirs(store, ids)? {
+        replay_card(store, &id)?;
+    }
+    Ok(())
 }
 
 /// Recompute one card's cache from its events and write it if it differs.
@@ -223,7 +226,7 @@ pub fn answer(
         payload["example"] = json!({"part_id": part, "start": start});
     }
     let review_id = store.emit_event_id("review", card.language.as_deref(), Some(("card", card_id)), &payload)?;
-    replay_card(store, card_id)?;
+    replay_with_heirs(store, &[card_id.to_string()])?;
     let state = card_row(store, card_id)?.map(|c| state_of(&c.cache)).unwrap_or_default();
     Ok(Answered { review_id, state })
 }
@@ -234,7 +237,7 @@ pub fn undo(store: &mut Store, card_id: &str) -> Result<bool> {
     let reviews: Vec<CardEvent> = ordered(history(store, card_id)?).into_iter().filter(|e| e.ty == "review").collect();
     let Some(last) = reviews.last() else { return Ok(false) };
     store.emit_event_id("review.undo", card.language.as_deref(), Some(("card", card_id)), &json!({"review_id": last.id}))?;
-    replay_card(store, card_id)?;
+    replay_with_heirs(store, &[card_id.to_string()])?;
     Ok(true)
 }
 

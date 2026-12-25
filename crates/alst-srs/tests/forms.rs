@@ -304,3 +304,129 @@ fn two_devices_agree_when_one_reviews_while_the_other_sets_a_parent() {
     add(&mut b, &h, &NoDictionary);
     assert_eq!(cards(&b), cards(&a), "a device without the dictionary leaves the link alone");
 }
+
+/// Two devices have hablar in review and hablaron only marked. B puts hablaron in review offline, answers it twice and
+/// keeps a sentence; A, which never saw that card, saves hablar as its parent.
+fn stranded(n: usize) -> Vec<Store> {
+    let mut d: Vec<Store> = (0..n).map(|_| new()).collect();
+    let inf = save(&mut d[0], "hablar", 1, "speak");
+    let ci = add(&mut d[0], &inf, &NoDictionary);
+    let form = save(&mut d[0], "hablaron", 1, "");
+    review(&mut d[0], &ci, Rating::Good, 0);
+    for i in 1..n {
+        let (a, rest) = d.split_at_mut(i);
+        sync(&mut a[0], &mut rest[0]);
+    }
+    let cf = add(&mut d[1], &form, &NoDictionary);
+    review(&mut d[1], &cf, Rating::Good, 1);
+    review(&mut d[1], &cf, Rating::Good, 2);
+    let mined = concept::Mined { term_id: form.clone(), sentence: "Ayer hablaron.".into(), target: "hablaron".into(), ..Default::default() };
+    concept::mine_sentence(&mut d[1], &mined, &NoDictionary).unwrap();
+    parent(&mut d[0], &form, &["hablar"], &NoDictionary);
+    d
+}
+
+fn hablar() -> String {
+    alst_core::srs::concept_id("es", "lexeme", "hablar")
+}
+
+fn events(s: &Store) -> i64 {
+    s.read_conn().query_row("SELECT count(*) FROM events", [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn a_card_made_offline_joins_the_parent_another_device_set_meanwhile() {
+    // Either device first; only one of them doing the repair; both on their own before they meet again.
+    for order in 0..4 {
+        let mut d = stranded(2);
+        let (a, b) = d.split_at_mut(1);
+        let (a, b) = (&mut a[0], &mut b[0]);
+        match order {
+            0 => sync(a, b),
+            1 => sync(b, a),
+            2 => {
+                send(b, a);
+                link::follow_parents(a).unwrap();
+                send(a, b);
+            }
+            _ => {
+                send(a, b);
+                send(b, a);
+                link::follow_parents(a).unwrap();
+                link::follow_parents(b).unwrap();
+            }
+        }
+        sync(a, b);
+        let before = (events(a), events(b));
+        sync(a, b);
+        sync(b, a);
+        assert_eq!((events(a), events(b)), before, "more syncs change nothing");
+        for s in [&mut *a, &mut *b] {
+            assert_eq!(cards(s), list(&[("hablar", 3)]), "one card with every answer, order {order}");
+            assert!(held_words(s.read_conn()).unwrap().is_empty());
+            let left: i64 = s.read_conn().query_row("SELECT count(*) FROM notes WHERE deleted = 0 AND concept_id != ?1", [hablar()], |r| r.get(0)).unwrap();
+            assert_eq!(left, 0, "the sentence came along");
+            assert_eq!(link::follow_parents(s).unwrap(), 0, "nothing left to do");
+        }
+        let ci = concept::cards_of_concept(a, &hablar()).unwrap().remove(0);
+        assert_eq!(replay::card_state(a, &ci).unwrap(), replay::card_state(b, &ci).unwrap());
+    }
+}
+
+#[test]
+fn a_third_device_with_late_answers_ends_with_the_same_card() {
+    let mut d = stranded(3);
+    let cf = alst_core::srs::concept_card_id(&alst_core::srs::concept_id("es", "lexeme", "hablaron"), "recognition");
+    let (ab, c) = d.split_at_mut(2);
+    let (a, b) = ab.split_at_mut(1);
+    // C hears of B's card only, and answers it while A and B join the cards without it.
+    send(&b[0], &mut c[0]);
+    review(&mut c[0], &cf, Rating::Good, 40_000);
+    sync(&mut a[0], &mut b[0]);
+    sync(&mut c[0], &mut b[0]);
+    sync(&mut a[0], &mut c[0]);
+    sync(&mut a[0], &mut b[0]);
+    for s in &mut d {
+        assert_eq!(cards(s), list(&[("hablar", 4)]));
+        assert_eq!(link::follow_parents(s).unwrap(), 0);
+    }
+}
+
+#[test]
+fn a_move_that_was_cut_short_is_finished_later() {
+    let mut s = new();
+    let form = save(&mut s, "hablaron", 1, "spoke");
+    let card = add(&mut s, &form, &NoDictionary);
+    review(&mut s, &card, Rating::Good, 0);
+    let inf = save(&mut s, "hablar", 0, "speak");
+    // The app stopped after the word was pointed at its new concept, before the card moved.
+    s.set_term_parents(&form, &[inf]).unwrap();
+    let cid = s.ensure_concept("es", "lexeme", "hablar").unwrap();
+    s.set_term_concept(&form, &cid).unwrap();
+    assert_eq!(link::follow_parents(&mut s).unwrap(), 1);
+    assert_eq!(cards(&s), list(&[("hablar", 1)]));
+}
+
+#[test]
+fn the_same_rule_holds_a_word_back_and_shows_its_meaning() {
+    // puesto (translated) and puestos share a card; then puesto gets the parent poner. The card stays for puestos.
+    let mut s = new();
+    let (one, many) = (save(&mut s, "puesto", 1, "job"), save(&mut s, "puestos", 1, ""));
+    let card = add(&mut s, &one, &NoDictionary);
+    let cid = alst_core::srs::concept_id("es", "lexeme", "puesto");
+    s.set_term_concept(&many, &cid).unwrap(); // by a dictionary
+    parent(&mut s, &one, &["poner"], &NoDictionary);
+    let shown = concept::concept_card(&s, &card, &SimpleSegmenter).unwrap();
+    assert_eq!((shown.term.as_str(), shown.meaning.as_deref()), ("puesto", Some("job")));
+    let held = |s: &Store| held_words(s.read_conn()).unwrap().into_iter().map(|h| h.word).collect::<Vec<_>>();
+    assert_eq!(held(&s), Vec::<String>::new(), "puesto has something on its answer side");
+    // Whatever is held, giving it a meaning releases it.
+    save(&mut s, "puesto", 1, " \n");
+    let mut both = held(&s);
+    both.sort();
+    assert_eq!(both, ["poner", "puesto"]);
+    for h in held_words(s.read_conn()).unwrap() {
+        concept::set_meaning(&mut s, &h.card_id, "a meaning").unwrap();
+    }
+    assert_eq!(held(&s), Vec::<String>::new());
+}

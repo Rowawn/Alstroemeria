@@ -1,17 +1,19 @@
 //! SPEC §11.6: devices that review the same cards offline keep every review and end with identical card state.
 //! The card scheduling columns are a cache of replaying events, so they must agree after sync too.
 
-use alst_core::Store;
+use alst_core::{Store, TermPatch};
 use alst_core::srs::classic_card_id;
 use alst_srs::fsrs::Rating;
-use alst_srs::replay;
+use alst_srs::link::{self, NoDictionary};
+use alst_srs::{concept, replay};
 use alst_sync::proto::mem;
 use alst_sync::session::{Role, SessionConfig, run};
 use proptest::prelude::*;
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use std::sync::Mutex;
 
 const TABLES: [&str; 8] = ["deck_configs", "decks", "note_types", "notes", "cards", "note_media", "concepts", "terms"];
+const CACHE: [&str; 8] = ["queue", "due", "stability", "difficulty", "step", "reps", "lapses", "last_review"];
 const T0: i64 = 1_709_294_400_000;
 const MIN: i64 = 60_000;
 
@@ -23,11 +25,17 @@ fn dump(s: &Mutex<Store>) -> String {
         let order = if *t == "_changes" { "tbl, row_id, col" } else { "id" };
         let mut stmt = c.prepare(&format!("SELECT * FROM {t} ORDER BY {order}")).unwrap();
         let n = stmt.column_count();
+        let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
         let mut rows = stmt.query([]).unwrap();
         while let Some(r) = rows.next().unwrap() {
             out.push_str(t);
-            for i in 0..n {
-                out.push_str(&format!("|{:?}", r.get_ref(i).unwrap()));
+            // The cache of a card that is gone is not kept up; it is replayed when the card comes back.
+            let gone = *t == "cards" && r.get::<_, i64>("deleted").unwrap() == 1;
+            for i in (0..n).filter(|i| !gone || !CACHE.contains(&names[*i].as_str())) {
+                out.push_str(&match r.get_ref(i).unwrap() {
+                    ValueRef::Text(t) => format!("|{}", String::from_utf8_lossy(t)),
+                    v => format!("|{v:?}"),
+                });
             }
             out.push('\n');
         }
@@ -132,7 +140,11 @@ fn apply(st: &[Mutex<Store>], ids: &[String], op: &Op, batch_rows: usize) {
 fn assert_converged(st: &[Mutex<Store>]) -> String {
     let d0 = dump(&st[0]);
     for (i, s) in st.iter().enumerate().skip(1) {
-        assert_eq!(dump(s), d0, "device {i} differs from device 0");
+        let d = dump(s);
+        if d != d0 {
+            let only = |a: &str, b: &str| a.lines().filter(|l| !b.lines().any(|m| m == *l)).collect::<Vec<_>>().join("\n");
+            panic!("device {i} differs from device 0; only there:\n{}\nonly on 0:\n{}", only(&d, &d0), only(&d0, &d));
+        }
     }
     d0
 }
@@ -191,5 +203,136 @@ fn two_devices_review_the_same_card_offline_and_both_reviews_count() {
         let s = s.lock().unwrap();
         let state = replay::card_state(&s, id).unwrap().unwrap();
         assert_eq!(state.reps, 3, "all three reviews replayed in time order");
+    }
+}
+
+const WORDS: [&str; 5] = ["hablar", "hablaron", "hablé", "decir", "hablo"];
+
+#[derive(Debug, Clone)]
+enum WordOp {
+    Add { d: usize, word: usize },
+    /// `None`: the parent is taken away.
+    Parent { d: usize, word: usize, parent: Option<usize> },
+    Status { d: usize, word: usize, status: i64 },
+    Review { d: usize, card: usize, at_min: i64 },
+    /// `settle`: whether each side gets to bring its cards in line, or stops before that.
+    Session { a: usize, b: usize, cut: Option<u8>, settle: (bool, bool) },
+}
+
+fn word_op(n: usize) -> impl Strategy<Value = WordOp> {
+    prop_oneof![
+        4 => (0..n, 0..5usize).prop_map(|(d, word)| WordOp::Add { d, word }),
+        4 => (0..n, 0..5usize, proptest::option::weighted(0.8, 0..5usize)).prop_map(|(d, word, parent)| WordOp::Parent { d, word, parent }),
+        1 => (0..n, 0..5usize, prop::sample::select(vec![1i64, 3, 98, 99])).prop_map(|(d, word, status)| WordOp::Status { d, word, status }),
+        6 => (0..n, 0..8usize, 0..60_000i64).prop_map(|(d, card, at_min)| WordOp::Review { d, card, at_min }),
+        4 => (0..n, 0..n, proptest::option::of(0..12u8), any::<(bool, bool)>()).prop_map(|(a, b, cut, settle)| WordOp::Session { a, b, cut, settle }),
+    ]
+}
+
+fn word(s: &mut Store, i: usize, status: Option<i64>) -> String {
+    let p = TermPatch { status, ..Default::default() };
+    s.save_term("es", WORDS[i], WORDS[i], 1, &p).unwrap().id
+}
+
+fn strings(s: &Store, sql: &str) -> Vec<String> {
+    let mut stmt = s.read_conn().prepare(sql).unwrap();
+    stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+}
+
+fn apply_word_op(st: &[Mutex<Store>], op: &WordOp, batch_rows: usize) {
+    match *op {
+        WordOp::Add { d, word: w } => {
+            let s = &mut st[d].lock().unwrap();
+            let id = word(s, w, None);
+            concept::add_term(s, &id, false, &NoDictionary).unwrap();
+        }
+        WordOp::Parent { d, word: w, parent } => {
+            let s = &mut st[d].lock().unwrap();
+            let id = word(s, w, None);
+            let parents: Vec<String> = parent.filter(|p| *p != w).map(|p| word(s, p, None)).into_iter().collect();
+            s.set_term_parents(&id, &parents).unwrap();
+            link::parents_changed(s, &id, &NoDictionary).unwrap();
+        }
+        WordOp::Status { d, word: w, status } => {
+            let s = &mut st[d].lock().unwrap();
+            let id = word(s, w, Some(status));
+            concept::handle_status_change(s, &id, status, &NoDictionary).unwrap();
+        }
+        WordOp::Review { d, card, at_min } => {
+            let s = &mut st[d].lock().unwrap();
+            let cards = strings(s, "SELECT id FROM cards WHERE deleted = 0 ORDER BY id");
+            if !cards.is_empty() {
+                concept::answer_card(s, &cards[card % cards.len()], Rating::Good, 500, None, T0 + at_min * MIN, 0).unwrap();
+            }
+        }
+        WordOp::Session { a, b, cut, settle } => {
+            session(st, a, b, cut.map(|c| c as usize), batch_rows);
+            for (d, run) in [(a, settle.0), (b, settle.1)] {
+                if run {
+                    link::follow_parents(&mut st[d].lock().unwrap()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Every pair syncs and settles, both sides on their own.
+fn settle_round(st: &[Mutex<Store>], batch_rows: usize) -> usize {
+    let mut moved = 0;
+    for a in 0..st.len() {
+        for b in 0..st.len() {
+            if a != b {
+                assert!(session(st, a, b, None, batch_rows));
+                for d in [a, b] {
+                    moved += link::follow_parents(&mut st[d].lock().unwrap()).unwrap();
+                }
+            }
+        }
+    }
+    moved
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 60, max_shrink_iters: 400, ..ProptestConfig::default() })]
+
+    /// SPEC §11.4: words get cards and dictionary forms on several devices that don't know of each other's changes. They
+    /// end with the same cards, no answer is lost, no card is left behind by its word, and settling comes to rest.
+    #[test]
+    fn cards_follow_their_words_on_every_device_and_come_to_rest(
+        n in 2..4usize, batch_rows in 1..9usize, ops in prop::collection::vec(word_op(3), 1..40),
+    ) {
+        let st: Vec<Mutex<Store>> = (0..n).map(|_| Mutex::new(alst_srs::open_in_memory().unwrap())).collect();
+        for op in &ops {
+            let op = match op.clone() {
+                WordOp::Add { d, word } => WordOp::Add { d: d % n, word },
+                WordOp::Parent { d, word, parent } => WordOp::Parent { d: d % n, word, parent },
+                WordOp::Status { d, word, status } => WordOp::Status { d: d % n, word, status },
+                WordOp::Review { d, card, at_min } => WordOp::Review { d: d % n, card, at_min },
+                WordOp::Session { a, b, cut, settle } => WordOp::Session { a: a % n, b: b % n, cut, settle },
+            };
+            apply_word_op(&st, &op, batch_rows);
+        }
+        let mut rounds = 0;
+        while settle_round(&st, batch_rows) > 0 {
+            rounds += 1;
+            prop_assert!(rounds < 6, "the devices keep moving cards");
+        }
+        full_round(&st, batch_rows);
+        let end = assert_converged(&st);
+        prop_assert_eq!(settle_round(&st, batch_rows), 0);
+        prop_assert_eq!(&end, &assert_converged(&st), "more syncs change nothing");
+
+        let s = st[0].lock().unwrap();
+        // Every answer counts for a card that is still in use.
+        let cards = strings(&s, "SELECT id FROM cards WHERE deleted = 0");
+        let mut counted = std::collections::HashSet::new();
+        for c in &cards {
+            counted.extend(replay::history(&s, c).unwrap().into_iter().map(|e| e.id));
+        }
+        let lost: Vec<String> = strings(&s, "SELECT id FROM events WHERE type = 'review'").into_iter().filter(|e| !counted.contains(e)).collect();
+        prop_assert!(lost.is_empty(), "answers no card counts: {:?}", lost);
+        let left = strings(&s, "SELECT k.key FROM cards c JOIN concepts k ON k.id = c.concept_id JOIN terms t ON t.text_lc = k.key AND t.concept_id != k.id
+            WHERE c.deleted = 0 AND NOT EXISTS (SELECT 1 FROM terms l WHERE l.concept_id = k.id AND l.status != 0)");
+        prop_assert!(left.is_empty(), "cards without their word: {:?}", left);
     }
 }

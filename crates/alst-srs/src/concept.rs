@@ -170,7 +170,7 @@ fn ensure_concept_cards(store: &mut Store, cid: &str, deck: &str, production: bo
         let id = concept_card_id(cid, dir);
         if !exists(store, "cards", &id)? {
             store.srs_put("cards", &id, &[("concept_id", t(cid)), ("deck_id", t(deck)), ("ord", i(ord)), ("direction", t(dir))])?;
-            replay::replay_card(store, &id)?; // it may have a history from before it was deleted or merged
+            replay::replay_with_heirs(store, std::slice::from_ref(&id))?; // it may have a history from before it was deleted or merged
             created.push(id);
         }
     }
@@ -192,7 +192,7 @@ pub(crate) fn ensure_vocab_card(store: &mut Store, cid: &str, deck: &str) -> Res
     let new = !exists(store, "cards", &id)?;
     if new {
         store.srs_put("cards", &id, &[("note_id", t(&note)), ("deck_id", t(deck)), ("ord", i(0))])?;
-        replay::replay_card(store, &id)?;
+        replay::replay_with_heirs(store, std::slice::from_ref(&id))?;
     }
     Ok((id, new))
 }
@@ -225,7 +225,7 @@ pub struct WordContent {
 pub fn word_content(store: &Store, cid: &str) -> Result<WordContent> {
     let (lang, key) = concept_word(store, cid)?;
     let main = store.find_term(&lang, &key)?;
-    let full = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let full = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.trim_matches(['\t', '\n', '\r', ' ']).is_empty()); // as in HAS_MEANING
     let meaning = match main.as_ref().map(|m| m.translation.clone()).filter(full) {
         Some(m) => m,
         None => store
@@ -276,8 +276,8 @@ pub struct HeldWord {
     pub concept_id: Option<String>,
 }
 
-/// Cards that would have nothing on their answer side: cards of a concept no form of which has a meaning, and the app's own
-/// notes without one. Imported notes are never held back. Suspended cards don't count: they aren't reviewed anyway.
+/// Cards that would have nothing on their answer side: cards of a concept for which `word_content` finds no meaning, and the
+/// app's own notes without one. Imported notes are never held back. Suspended cards don't count: they aren't reviewed anyway.
 pub fn held_words(conn: &Connection) -> Result<Vec<HeldWord>> {
     let trim = |n: u8| format!("trim(COALESCE(json_extract(n.fields, '$[{n}]'), ''), char(9, 10, 13, 32))");
     let mut stmt = conn.prepare(&format!(
@@ -288,6 +288,7 @@ pub fn held_words(conn: &Connection) -> Result<Vec<HeldWord>> {
          WHERE c.deleted = 0 AND c.suspended = 0
            AND CASE WHEN c.note_id IS NULL
                  THEN c.concept_id NOT IN (SELECT t.concept_id FROM terms t WHERE t.concept_id IS NOT NULL AND {HAS_MEANING})
+                   AND NOT EXISTS (SELECT 1 FROM terms t WHERE t.language = k.language AND t.text_lc = k.key AND {HAS_MEANING})
                  ELSE n.deleted = 0 AND y.builtin IN ('vocab', 'sentence') AND {} = '' AND (y.builtin = 'vocab' OR {} = '') END
          ORDER BY c.created_at, c.ord, c.id",
         trim(2),
