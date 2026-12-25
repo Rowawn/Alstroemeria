@@ -6,13 +6,15 @@
 //   const terms = await alst.call("terms.get", { language, texts: ["hola"] });   // any permitted alst.* call
 //   alst.on("refresh", () => ...);                             // the reader's data changed
 //   alst.on("open", (payload) => ...);                          // a screen was opened with a payload (alst.ui.openScreen)
+//   alst.on("language", (id) => ...);                           // screens: the language chosen in the app, now and on change
+//   alst.on("visible", (yes) => ...);                           // screens: hidden ones may stay loaded; stop sound and recording
 // The host also sends the app's theme, applied here as CSS variables on <html> (--bg, --fg, --accent, --role-*, ...).
 
 let nextId = 1;
 const pending = new Map();
 const listeners = new Map();
 let mediaBase = "";
-let lastOpen; // payload of the latest "open" event, replayed to late subscribers
+const latest = new Map(); // payload of the latest event of each kind that late subscribers still need
 
 window.addEventListener("message", (e) => {
   const m = e.data;
@@ -29,7 +31,7 @@ window.addEventListener("message", (e) => {
     if (typeof m.mediaBase === "string") mediaBase = m.mediaBase;
     document.documentElement.dataset.alstTheme = "ready";
   } else if (m.type === "alst-event") {
-    if (m.name === "open") lastOpen = m.payload;
+    if (["open", "language", "visible"].includes(m.name)) latest.set(m.name, m.payload);
     for (const cb of listeners.get(m.name) ?? []) cb(m.payload);
   }
 });
@@ -47,11 +49,11 @@ export const alst = {
   call: request,
   /** Send a message to the extension worker's `onPanelMessage` and get its reply. */
   send: (msg) => request("panel.message", msg),
-  /** Subscribe to host notifications; currently `"refresh"`. */
+  /** Subscribe to host notifications: `"refresh"`, `"open"`, `"language"`, `"visible"`. */
   on(name, cb) {
     if (!listeners.has(name)) listeners.set(name, new Set());
     listeners.get(name).add(cb);
-    if (name === "open" && lastOpen !== undefined) cb(lastOpen);
+    if (latest.has(name)) cb(latest.get(name));
   },
   /** The extension's own key/value store, synced; `.local` stays on this device. */
   storage: {

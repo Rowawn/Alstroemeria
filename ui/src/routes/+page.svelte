@@ -1,81 +1,107 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { api, type Language } from "$lib/api";
-  import About from "$lib/About.svelte";
   import CommandPalette from "$lib/CommandPalette.svelte";
-  import Devices from "$lib/Devices.svelte";
-  import Dictionaries from "$lib/Dictionaries.svelte";
+  import { due } from "$lib/due.svelte";
   import { extHost } from "$lib/ext";
-  import type { CoreEvent } from "$lib/ext/types";
-  import Export from "$lib/Export.svelte";
+  import { placeScreens, screenKey, type ScreenPlaces } from "$lib/ext/places";
+  import { closeScreen, screens } from "$lib/ext/screens.svelte";
+  import type { CoreEvent, ExtInfo } from "$lib/ext/types";
   import FilePrompt from "$lib/FilePrompt.svelte";
-  import ScreenHost from "$lib/ScreenHost.svelte";
-  import Transcription from "$lib/Transcription.svelte";
-  import RecordOverlay from "$lib/RecordOverlay.svelte";
-  import { closeScreen, nav, screens } from "$lib/ext/screens.svelte";
-  import type { ExtInfo } from "$lib/ext/types";
-  import Extensions from "$lib/Extensions.svelte";
-  import Languages from "$lib/Languages.svelte";
+  import Home from "$lib/Home.svelte";
   import Library from "$lib/Library.svelte";
-  import Reader from "$lib/Reader.svelte";
+  import Nav from "$lib/Nav.svelte";
+  import { activeLanguage, options } from "$lib/options.svelte";
   import { packInbox } from "$lib/pack-inbox.svelte";
-  import { sync } from "$lib/sync.svelte";
-  import UpdateBanner from "$lib/UpdateBanner.svelte";
+  import Reader from "$lib/Reader.svelte";
+  import RecordOverlay from "$lib/RecordOverlay.svelte";
   import ReimportNotice from "$lib/ReimportNotice.svelte";
+  import { PLACES, route } from "$lib/route.svelte";
+  import ScreenHost from "$lib/ScreenHost.svelte";
+  import Settings from "$lib/Settings.svelte";
+  import { sync } from "$lib/sync.svelte";
   import Toasts from "$lib/Toasts.svelte";
+  import UpdateBanner from "$lib/UpdateBanner.svelte";
 
   let languages = $state<Language[] | null>(null);
-  let tab = $state<string>("library");
-  /** Screens contributed by enabled extensions (SPEC §11.1), one tab each. */
-  let extScreens = $state<{ ext: ExtInfo; id: string; title: string }[]>([]);
+  let error = $state("");
+
+  // The active language: what the learner picked, or what they last read, or added last.
+  let lastRead = $state<string | null>(null);
+  let newest = $state<string | null>(null);
+  const active = $derived(activeLanguage(options.language, (languages ?? []).map((l) => l.id), lastRead, newest));
+  const language = $derived(languages?.find((l) => l.id === active) ?? null);
+
+  // Screens contributed by enabled extensions (SPEC §11.1). An install or enable changes them: refreshed on every move too.
+  let extensions = $state.raw<ExtInfo[]>([]);
+  let places = $state.raw<ScreenPlaces | null>(null);
   async function loadScreens() {
     try {
       const list = await api.extensions();
-      extScreens = list.extensions
-        .filter((e) => e.enabled && (!e.platforms || e.platforms.includes(list.platform)))
-        .flatMap((ext) => (ext.contributes.screens ?? []).map((s) => ({ ext, id: s.id, title: s.title })));
-    } catch {
-      extScreens = [];
+      extensions = list.extensions;
+      places = placeScreens(list);
+    } catch (e) {
+      console.warn("extension list failed", e);
     }
   }
-  // An install or enable elsewhere changes the contributed screens: refresh on every tab change.
+
+  const now = $derived(route.now);
+  const place = $derived(now.place);
   $effect(() => {
-    void tab;
+    void [now, sync.tick];
     void loadScreens();
   });
-  const overlayExt = $derived(screens.overlay ? extScreens.find((s) => s.ext.id === screens.overlay!.extId)?.ext : undefined);
-  let partId = $state<string | null>(null);
-  /** Set when a card or a tool opened the part at a sentence, to look it up rather than to read on. */
-  let start = $state<number | undefined>();
-  let asked = $state(0);
-  function read(id: string | null) {
-    start = undefined;
-    partId = id;
-  }
-  let error = $state("");
-
-  // "Open in reader" from an extension screen: close the overlay and show the part.
   $effect(() => {
-    if (nav.part) {
-      partId = nav.part.partId;
-      start = nav.part.start;
-      asked++;
-      nav.part = null;
-      closeScreen();
-    }
+    void [now, sync.tick];
+    due.refresh(active);
   });
+
+  // Review and Practice stay loaded once they were opened, so a card or an exercise is still there on return.
+  let opened = $state({ review: false, practice: false });
+  $effect(() => {
+    if (place === "review" || place === "practice") opened[place] = true;
+  });
+
+  // Screens start at their top; the reader finds its own place.
+  const spot = $derived(now.reading ? null : `${now.place} ${now.section}`);
+  $effect(() => {
+    if (spot) scrollTo(0, 0);
+  });
+
+  $effect(() => {
+    document.documentElement.dataset.menu = options.menu;
+  });
+  $effect(() => {
+    document.documentElement.toggleAttribute("data-reading", !!now.reading);
+  });
+
+  // An extension's screen goes when Back or a part it opened takes its step away.
+  $effect(() => {
+    if (!now.overlay) untrack(() => (screens.overlay = null));
+  });
+  const overlay = $derived.by(() => {
+    const o = screens.overlay;
+    const ext = o && extensions.find((e) => e.id === o.extId);
+    return o && ext ? { ...o, ext, title: ext.contributes.screens.find((s) => s.id === o.screenId)?.title ?? ext.name } : null;
+  });
+
+  async function findLanguage() {
+    if (options.language) return;
+    const [works, positions] = await Promise.all([api.works(), api.positions()]);
+    lastRead = works.find((w) => w.id === positions[0]?.workId)?.language ?? null;
+    newest = works.reduce<(typeof works)[number] | null>((a, b) => (a && a.createdAt >= b.createdAt ? a : b), null)?.language ?? null;
+  }
 
   onMount(() => {
     // Core and extension events reach running extensions that may see them (SPEC §6.9.4).
     sync.start();
-    void loadScreens();
     const unlisten = listen<CoreEvent>("alst:event", (e) => extHost.deliverEvent(e.payload));
+    const stopDue = due.watch();
     // A double-clicked `.alpack` (file association): show the Library, which opens the review screen.
     const openPack = (path: string) => {
-      read(null);
-      tab = "library";
+      route.open("library");
       packInbox.path = path;
     };
     // Progress of native calls and downloads goes back to the worker that started them (SPEC §18.1).
@@ -84,156 +110,164 @@
     );
     const unlistenPack = listen<string>("alst:open-pack", (e) => openPack(e.payload));
     api.takePendingPack().then((p) => p && openPack(p)).catch(() => {});
-    api
-      .languages()
-      .then(async (l) => {
+    Promise.all([api.languages(), findLanguage().catch(() => {})])
+      .then(async ([l]) => {
         languages = l;
         // Developer-only: on-device verification of the extension host (see selftest.ts).
         const selftest = await invoke<string | null>("selftest_enabled").catch(() => null);
+        const openPart = (id: string) => route.read(id);
+        const closePart = () => route.back();
         if (selftest?.startsWith("cjk")) {
-          (await import("$lib/selftest-cjk")).run(l, selftest, { openPart: read, closePart: () => read(null) });
+          (await import("$lib/selftest-cjk")).run(l, selftest, { openPart, closePart });
         } else if (selftest?.startsWith("media")) {
-          (await import("$lib/selftest-media")).run(l, selftest, { openPart: read, closePart: () => read(null) });
+          (await import("$lib/selftest-media")).run(l, selftest, { openPart, closePart });
         } else if (selftest !== null) {
-          (await import("$lib/ext/selftest")).run(l, selftest, {
-            openPart: read,
-            showExtensions: () => (tab = "extensions"),
-          });
+          (await import("$lib/ext/selftest")).run(l, selftest, { openPart, showExtensions: () => route.open("settings", "extensions") });
         }
       })
       .catch((e) => (error = String(e)));
     return () => {
-      void unlisten.then((fn) => fn());
-      void unlistenPack.then((fn) => fn());
-      void unlistenProgress.then((fn) => fn());
+      stopDue();
+      for (const u of [unlisten, unlistenPack, unlistenProgress]) void u.then((fn) => fn());
     };
   });
 </script>
 
-<main>
+{#if languages && language}
+  <Nav {languages} language={active} />
+{/if}
+<main class:reading={!!now.reading} class:full={!now.reading && (place === "review" || place === "practice")}>
   <UpdateBanner />
   {#if error}
-    <p class="error">{error}</p>
-  {:else if languages}
-    {#if partId}
-      {#key `${partId} ${asked}`}
-        <Reader {partId} {start} {languages} onOpen={read} onBack={() => read(null)} />
+    <p class="error" role="alert">{error}</p>
+  {:else if languages && language}
+    {#if now.reading}
+      {#key `${now.reading.partId} ${now.reading.asked}`}
+        <Reader
+          partId={now.reading.partId}
+          start={now.reading.start}
+          {languages}
+          from={PLACES.find((p) => p.id === place)!.title}
+          onOpen={(id) => route.read(id)}
+          onBack={() => route.back()}
+        />
       {/key}
     {:else}
-      <ReimportNotice onOpen={() => (tab = "dictionaries")} />
-      <nav class="row">
-        <button class:primary={tab === "library"} onclick={() => (tab = "library")}>Library</button>
-        <button class:primary={tab === "dictionaries"} onclick={() => (tab = "dictionaries")}>Dictionaries</button>
-        <button class:primary={tab === "languages"} onclick={() => (tab = "languages")}>Languages</button>
-        <button class:primary={tab === "export"} onclick={() => (tab = "export")}>Export</button>
-        {#each extScreens as s (s.ext.id + s.id)}
-          <button class:primary={tab === `screen:${s.ext.id}:${s.id}`} onclick={() => (tab = `screen:${s.ext.id}:${s.id}`)}>{s.title}</button>
-        {/each}
-        <button class:primary={tab === "transcription"} onclick={() => (tab = "transcription")}>Transcription</button>
-        <button class:primary={tab === "extensions"} onclick={() => { tab = "extensions"; void loadScreens(); }}>Extensions</button>
-        <button class:primary={tab === "devices"} onclick={() => (tab = "devices")}>Devices</button>
-        <button class:primary={tab === "about"} onclick={() => (tab = "about")}>About</button>
-        {#if sync.available && sync.overview && sync.overview.peers.length > 0}
-          <button
-            class="sync {sync.overview.status.state}"
-            title={sync.overview.status.message ?? (sync.overview.status.state === "syncing" ? "Syncing…" : "Devices and sync")}
-            onclick={() => (tab = "devices")}
-            aria-label="Sync status: {sync.overview.status.state}"
-          >
-            <span class="dot"></span>
-            {sync.overview.status.state === "syncing" ? "Syncing…" : sync.overview.status.state === "error" ? "Sync error" : "Synced"}
-          </button>
-        {/if}
-      </nav>
-      {#if tab === "library"}
-        <Library {languages} onOpen={read} />
-      {:else if tab === "dictionaries"}
-        <Dictionaries {languages} />
-      {:else if tab === "languages"}
-        <Languages {languages} onChanged={async () => void (languages = await api.languages())} />
-      {:else if tab === "transcription"}
-        <Transcription {languages} onOpenExtensions={() => (tab = "extensions")} onChanged={loadScreens} />
-      {:else if tab === "extensions"}
-        <Extensions {languages} />
-      {:else if tab === "devices"}
-        <Devices />
-      {:else if tab === "about"}
-        <About />
-      {:else if tab.startsWith("screen:")}
-        {#each extScreens.filter((s) => `screen:${s.ext.id}:${s.id}` === tab) as s (s.ext.id + s.id)}
-          <ScreenHost ext={s.ext} screenId={s.id} language={languages[0]?.id ?? ""} />
-        {/each}
-      {:else}
-        <Export {languages} />
+      <ReimportNotice onOpen={() => route.open("settings", "dictionaries")} />
+      {#if place === "home"}
+        <Home {language} onOpen={(id) => route.read(id)} />
+      {:else if place === "library"}
+        <Library {languages} language={active} onOpen={(id) => route.read(id)} />
+      {:else if place === "settings"}
+        <Settings
+          {languages}
+          {language}
+          transcription={places?.transcription ?? []}
+          others={places?.others ?? []}
+          onLanguagesChanged={async () => void (languages = await api.languages())}
+          onExtensionsChanged={loadScreens}
+        />
       {/if}
     {/if}
+    {#each ["review", "practice"] as const as p (p)}
+      {@const here = place === p && !now.reading}
+      {@const screen = places?.[p]}
+      {#if opened[p] && screen}
+        {#key screenKey(screen)}
+          <div class="place" hidden={!here}>
+            <ScreenHost ext={screen.ext} screenId={screen.id} language={active} visible={here && !now.overlay} />
+          </div>
+        {/key}
+      {:else if here && places}
+        <h1>{PLACES.find((x) => x.id === p)!.title}</h1>
+        <div class="box row">
+          <p class="grow">This part of the app is an extension, and it is turned off or not installed.</p>
+          <button class="primary" onclick={() => route.open("settings", "extensions")}>Open Extensions</button>
+        </div>
+      {/if}
+    {/each}
   {/if}
 </main>
 
 <RecordOverlay />
 
-{#if screens.overlay && overlayExt}
-  <div class="overlay" role="dialog" aria-label="Extension screen">
+{#if overlay}
+  <div class="overlay" role="dialog" aria-modal="true" aria-label={overlay.title}>
     <div class="row overlay-bar">
-      <strong>{extScreens.find((s) => s.ext.id === screens.overlay!.extId && s.id === screens.overlay!.screenId)?.title}</strong>
-      <button onclick={closeScreen} aria-label="Close">✕ Close</button>
+      <strong class="grow">{overlay.title}</strong>
+      <button onclick={closeScreen}>Close</button>
     </div>
-    {#key screens.overlay.nonce}
-      <ScreenHost ext={overlayExt} screenId={screens.overlay.screenId} language={languages?.[0]?.id ?? ""} payload={screens.overlay.payload} nonce={screens.overlay.nonce} />
+    {#key overlay.nonce}
+      <ScreenHost ext={overlay.ext} screenId={overlay.screenId} language={active} payload={overlay.payload} nonce={overlay.nonce} />
     {/key}
   </div>
 {/if}
 <FilePrompt />
 <Toasts />
-{#if languages}<CommandPalette {languages} />{/if}
+{#if language}<CommandPalette language={active} />{/if}
 
 <style>
+  /* A column as tall as the window, so that an extension's screen can take the height that is left. */
   main {
-    max-width: 60rem;
+    display: flex;
+    flex-direction: column;
+    --width: 860px;
+    width: min(100%, calc(var(--width) + 2 * var(--sp-5)));
+    min-height: calc(100dvh - var(--frame-top) - var(--frame-bottom));
     margin: 0 auto;
-    padding: 1rem;
-    padding-top: max(1rem, calc(env(safe-area-inset-top) + 0.5rem));
+    padding: var(--sp-5) var(--sp-5) var(--sp-6);
+  }
+  main.reading {
+    --width: 920px;
+  }
+  main.full {
+    padding-top: var(--sp-2);
+    padding-bottom: var(--sp-2);
+  }
+  .place {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+  .place[hidden] {
+    display: none;
+  }
+  .box p {
+    margin: 0;
+  }
+  :global(:root[data-menu="side"]) main {
+    /* Centred in what the rail leaves. */
+    margin-left: max(var(--menu-side), calc((100% + var(--menu-side) - var(--width) - 2 * var(--sp-5)) / 2));
+    width: min(100% - var(--menu-side), calc(var(--width) + 2 * var(--sp-5)));
+    padding-top: max(var(--sp-5), env(safe-area-inset-top, 0px));
+  }
+  @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+    :global(:root[data-menu]) main {
+      width: 100%;
+      margin: 0;
+      padding: var(--sp-2) var(--sp-4) var(--sp-5);
+      margin-bottom: var(--frame-bottom);
+      min-height: calc(100dvh - 52px - env(safe-area-inset-top, 0px) - var(--frame-bottom));
+    }
+    :global(:root[data-menu]) main.full {
+      padding: 0 var(--sp-2);
+    }
+    :global(:root[data-menu]) main.reading {
+      padding-top: max(var(--sp-2), env(safe-area-inset-top, 0px));
+      min-height: 100dvh;
+    }
   }
   .overlay {
     position: fixed;
     inset: 0;
-    z-index: 50;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
     background: var(--bg);
-    padding: 0.6rem;
-    padding-top: max(0.6rem, env(safe-area-inset-top));
+    padding: max(var(--sp-2), env(safe-area-inset-top, 0px)) max(var(--sp-4), calc((100% - 860px) / 2)) max(var(--sp-2), env(safe-area-inset-bottom, 0px));
     overflow: auto;
   }
   .overlay-bar {
-    justify-content: space-between;
-    margin-bottom: 0.4rem;
-  }
-  nav {
-    margin-bottom: 0.5rem;
-    flex-wrap: wrap;
-  }
-  .sync {
-    margin-left: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: 0.85rem;
-  }
-  .dot {
-    width: 0.6rem;
-    height: 0.6rem;
-    border-radius: 50%;
-    background: var(--role-adjective);
-  }
-  .sync.syncing .dot {
-    background: var(--accent);
-    animation: pulse 1s infinite;
-  }
-  .sync.error .dot {
-    background: var(--role-warn);
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.3;
-    }
+    margin-bottom: var(--sp-2);
   }
 </style>

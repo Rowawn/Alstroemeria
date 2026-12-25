@@ -1,21 +1,29 @@
 <script lang="ts">
   import { api, statusLabel, type Language } from "./api";
 
-  let { languages }: { languages: Language[] } = $props();
+  let { language }: { language: Language } = $props();
 
-  let language = $state(languages[0]?.id ?? "");
   let min = $state(1);
   let max = $state(5);
   let tsv = $state("");
   let count = $state<number | null>(null);
+  let built = "";
   let message = $state("");
+
+  // A list made for one language isn't left standing under another.
+  $effect(() => {
+    void language.id;
+    count = null;
+    message = error = "";
+  });
   let error = $state("");
 
   async function build() {
     error = message = "";
     try {
-      const r = await api.exportTsv(language, min, max);
+      const r = await api.exportTsv(language.id, min, max);
       tsv = r.tsv;
+      built = language.id;
       count = r.count;
     } catch (e) {
       error = String(e);
@@ -24,7 +32,7 @@
 
   async function save() {
     try {
-      message = `Saved to ${await api.saveExport(`alstroemeria-${language}.tsv`, tsv)}`;
+      message = `Saved to ${await api.saveExport(`alstroemeria-${built}.tsv`, tsv)}`;
     } catch (e) {
       error = String(e);
     }
@@ -42,15 +50,9 @@
 
 <h1>Export for Anki</h1>
 <p class="muted">
-  Tab-separated text for Anki's File → Import. Columns: term, translation, notes, parents, example sentence, tags.
+  Your {language.name} words as tab-separated text for Anki's File → Import. Columns: term, translation, notes, parents, example sentence, tags.
 </p>
 <div class="row">
-  <label>
-    Language
-    <select bind:value={language}>
-      {#each languages as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
-    </select>
-  </label>
   <label>
     From
     <select bind:value={min}>

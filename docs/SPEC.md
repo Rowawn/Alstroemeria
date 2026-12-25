@@ -46,7 +46,7 @@ Platform notes:
 
 ```
 ┌──────────────────────── UI (Svelte, webview) ─────────────────────────┐
-│ Library · Reader · Term editor · Dictionary popup · Settings          │
+│ Home · Library · Reader · Review · Practice · Settings (§3.1)         │
 │ Extension host: one Web Worker per JS/WASM extension (sandboxed)      │
 └───────────────▲──────────────────────────────────▲────────────────────┘
                 │ Tauri commands/events (typed)     │ host API (RPC via UI)
@@ -66,6 +66,39 @@ Rules:
 - Heavy work (tokenizing, dictionary search, parsing, audio, later ML) lives in the native core and
   is exposed to extensions as **core services** (§6.6). This is how extensions get native speed
   on every platform, including iOS.
+
+### 3.1 The frame and the look (M12)
+
+**Five places:** Home, Library, Review, Practice, Settings. The menu (`Nav.svelte`) is a bar on top (default) or a slim rail on the
+left; the phone layout (760 px or narrower, or a phone on its side) always has a tab bar at the bottom, and none while reading.
+The Review button shows how many cards Review would ask right now in the active language (`review_due`, `alst_srs::sched::due_count`:
+today's queue with its limits, decks without a language included). Ctrl/Cmd+K also goes to the places.
+
+**One active language**, chosen in the menu, for every place and extension screen (§11.1). Until the learner picks one it is that of the
+text last read, else of the newest item, else the first installed. An open text keeps its own language. Importing a pack switches to
+the pack's language, so that its items show.
+
+**Options per device** (`options.svelte.ts`, `localStorage`, never synced, since a phone and a computer differ): the active language,
+`menu` (`top`, `side`), `libraryView` (`list`, `covers`).
+
+**Where the learner is** (`route.svelte.ts`) lives in the browser history: place, section of Settings, open part, extension screen on top.
+Android's Back goes one step back, and leaves the app only from the first one. Going to the next part is not a step, so Back
+from the reader leads to where it was opened. Changing it goes through `route.open/read/list/back`.
+
+**Settings** lists its sections: Dictionaries, Languages, Transcription; Appearance, Devices, Extensions, Export, About and updates; and
+the screens of extensions that have no place of their own.
+
+**Look.** All colours, spacing, type sizes and corners are custom properties in `ui/src/theme.css`, light and dark by the system's setting;
+shared controls (buttons, fields, `.box`, `.row`) are in `ui/src/app.css`. Screens use those names and no values of their own, so a new
+look does not touch their logic. `--frame-top/left/bottom` say how much of the window the menu covers, for anything sticky or fixed.
+
+| Names | For |
+|---|---|
+| `--bg`, `--panel`, `--raised`, `--border`, `--ctl-line` | page, boxes, hovered and quiet controls, lines, outlines of controls |
+| `--fg`, `--muted`, `--accent`, `--on-accent`, `--soft` | text, lesser text, the main action and text on it, what is chosen |
+| `--ok`, `--warn`, `--danger`, `--on-danger`, `--shade`, `--shadow` | states, and what lies behind and under a dialog |
+| `--s0`…`--s5`, `--role-*`, `--c-*` | word statuses, render hints (§6.9.6.1), covers |
+| `--sp-1`…`--sp-6`, `--t-xs`…`--t-xl`, `--r-ctl`, `--r-box`, `--ctl-h`, `--ui`, `--read` | spacing, type sizes, corners, height of a control, fonts |
 
 ## 4. Data model
 
@@ -564,6 +597,8 @@ mode. That message arrives only after the page's scripts ran, so the shell also 
 at the top of every extension HTML page it serves, in a cascade layer that the page's own styles override; it also sets
 `iframe { color-scheme: normal }`, because browsers paint a new frame opaque white when its colour scheme differs from its
 page's. The host keeps the frame hidden until the page is ready (`alst-ready`, or `load` for a page without the SDK).
+A small script the shell adds to the same pages posts `{type:"alst-size", height}`, the height of the page's content, whenever it changes;
+the host uses it for screens shown inline (§11.1), and it needs no SDK.
 Panel→host calls are `{type:"alst-call", id, method, params}` (`panel.message` goes to `onPanelMessage`,
 anything else is a permitted `alst.*` call tagged with the panel's extension) answered by `{type:"alst-result", id,
 result|error}`; the host also sends `{type:"alst-event", name:"refresh"}` when the reader's data changed. The host
@@ -629,7 +664,7 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
   `kanji_bank_*.json`) is the primary import format. It covers JMdict, pitch accent and frequency
   data, and many Korean and Chinese dictionaries. Imported into `local_dict_*` tables with an
   index on headword and reading.
-- **Order (M12):** the user orders dictionaries in the Dictionaries tab; `lookup`, `lookup_scan` (between equal matches, and
+- **Order (M12):** the user orders dictionaries in Settings → Dictionaries; `lookup`, `lookup_scan` (between equal matches, and
   inside each match) and `meta` follow it. It is one list for all languages in the synced setting `dictionaries.order`:
   `[{source, title}]`, matched by `dictionaries` row id and title, then by title alone, so it also fits the same dictionary
   imported separately elsewhere or imported again. Each device derives `local_dict_dicts.position` (migration 0009) from it
@@ -913,7 +948,7 @@ storing (§8.1).
 - **Settings → Devices:** this device's name (editable, stored in `local_settings`) and fingerprint;
   "Pair new device"; the paired list with status (online or away, last synced, and what is wrong if anything), "Sync now", media policy and
   "Remove".
-- A small sync indicator in the top bar: idle, syncing, error (tap for Devices, where the message is). There are no pop-ups about syncing.
+- A small sync indicator in the menu: idle, syncing, error (tap for Devices, where the message is). There are no pop-ups about syncing.
 - Pairing screens as in §9.3.
 
 Out of scope for M6: sync over the internet or relays, end-to-end encrypted backups, syncing between
@@ -1109,9 +1144,14 @@ status only" option; app-made vocabulary cards default to concept cards with rot
 - **Host API `alst.srs.*`** exposes it to extensions (permissions `srs:read`, `srs:write`).
 - **`extensions/module-srs` (MIT, first-party module):** all SRS screens and reader buttons, using only
   the public API, like any third-party module could. It needs two new generic extension points:
-  - `contributes.screens: [{ id, title, icon, entry }]` — a top-level tab that renders a full-size
+  - `contributes.screens: [{ id, title, icon, place?, entry }]` — a full-size
     sandboxed iframe (like panels, §6.9.7: `sandbox="allow-scripts"`, no network; may load
-    `alstmedia:` URLs for images and audio).
+    `alstmedia:` URLs for images and audio). **Where it appears (M12):** `place: "review"` or `"practice"` asks for that place of
+    the menu; the first enabled extension that asks gets it, and the app knows nothing else about it. Screens of extensions with
+    `contributes.transcribers` are shown inline in Settings → Transcription. All others are listed in Settings.
+    **Events (M12),** through `alst.on` (`sdk/panel.js`), sent when the screen loads and on change: `language` (the active language's id)
+    and `visible`. Screens in Review and Practice stay loaded when the learner goes elsewhere, so that a session is still there on
+    return: on `visible: false` they must stop sound and recording, and on `true` read again what may have changed.
   - `contributes.termActions: [{ id, title, command }]` — buttons in the term editor and the word
     popup. The host calls the extension's command with
     `{ term, language, sentence: { text, start, end }, partId, workId, cue?: { start, end, mediaHash } }`.
@@ -1267,6 +1307,7 @@ Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
 
 ### 11.9 Screens (module-srs)
 
+- Decks and held-back words are those of the active language, and decks without one. A session waits while the learner is elsewhere.
 - **Review:** deck list with due counts → review (show answer, 1–4 or Space, undo, edit note, suspend,
   "Open in reader"), keyboard and touch friendly.
 - **Sound (M12):** a card's sound plays by itself when a side comes up. A speaker button is always in the screen's top bar and
@@ -1322,7 +1363,7 @@ What the build settled, where it adds to §11.1–11.9.
   Downloads folder or the app's `exports` folder) and `answer, undo, addTerm, setMeaning, addAllLearning, onTermStatus, mine, editNote,
   suspend, suspendDeck, deleteDeck, moveCards, deleteCards, createDeck, setDeckConfig, setSetting, importApkg` (write). `addTerm` and `mine` take a
   `termId` or `language` + `text` (a missing term is created at status 1).
-- **Extension points.** `contributes.screens` open as tabs and, with `alst.ui.openScreen`, over whatever is open; their frame has
+- **Extension points.** `contributes.screens` open in their place (§11.1) and, with `alst.ui.openScreen`, over whatever is open; their frame has
   the panel CSP plus `alstmedia:` for images and audio. The host sends the frame `open` events with a payload and `mediaBase`
   with the theme. `contributes.termActions` appear among the term editor's buttons; the command gets `{term, language, sentence:
   {text, start, end}, partId, workId, cue?: {start, end, mediaHash}}`. Core events forwarded to extensions carry `own` (written
@@ -1645,7 +1686,7 @@ Ids: `ja-ipadic`, `ko-kodic`.
   section; installing restarts the app (Tauri's own `AppHandle::restart`, so no `tauri-plugin-process`). Never installs
   silently. Signature checking is the plugin's: an artifact whose minisign signature doesn't verify against the key
   in `tauri.conf.json` is refused (tested against the real plugin). The "Check automatically" setting is a
-  per-device `local_settings` row (`update_check`), and its controls sit in the About tab. Builds with
+  per-device `local_settings` row (`update_check`), and its controls sit in Settings → About and updates. Builds with
   `createUpdaterArtifacts` need `TAURI_SIGNING_PRIVATE_KEY` (and its password) in the environment.
 - **Android:** no self-update. The app reads the same `latest.json` and, when a newer version exists,
   shows a banner that opens the release page in the browser to download the APK for its ABI.
@@ -1821,7 +1862,7 @@ Screens get `media-src alstext:` too, so they can play audio shipped in extensio
 
 A first-party `module` with one screen (tabs: Practice, Stats, Settings) and two cue actions, "Shadow" and "Dictation",
 that open the screen at that cue. Permissions: `library:read`, `media:read`, `microphone`, `events:read`.
-Picking material: recent works with timing in the current language (`alst.library.works({timed: true})`), then a part;
+Picking material: recent works with timing in the active language (`alst.library.works({timed: true})`), then a part;
 the activity walks its cues in order, with previous/next and "Open in reader".
 
 - **Shadowing:** mode "listen, then repeat" (default) or "speak along" (records while the cue plays; headphones advised).
@@ -1909,7 +1950,7 @@ an unrelated one ~0); rhythm = 100 × (½ path straightness + ½ speaking-time r
   clock, so text and timing never come from two devices. Known gap: two devices that transcribe the same file with *different part counts*
   converge, but the result can mix the newer device's parts with the other device's extra tail; transcribing again replaces all of them.
 - `alst.audio.duration({media})` (needs `media:read`) was added for libraries that report progress; `host->call` reaches `audio.*` too.
-- Audio-only imports: a file with no subtitles (Library → media tab, subtitle optional), a direct media URL without a transcript URL and a podcast
+- Audio-only imports: a file with no subtitles (Library → Audio / video, subtitle optional), a direct media URL without a transcript URL and a podcast
   episode without a transcript in its feed become one part with `media_hash`, empty text and no timing.
 
 **Whisper (built).**
@@ -1918,14 +1959,14 @@ an unrelated one ~0); rhythm = 100 × (½ path straightness + ½ speaking-time r
 - whisper.cpp's own VAD is used (`enable_vad` + `set_vad_model_path`) instead of a separate pass. The Silero model is shipped in the package
   (`models/ggml-silero-v5.1.2.bin`, added by `scripts/build-native-whisper.mjs assemble` after a sha256 check) and found through the new
   `extDir` key of `alst_native_init`'s config (the extension's read-only folder); models downloaded with `alst.files.download` live in `dataDir`.
-- Settings are the extension's own options (storage, edited on its "Whisper" screen), not `contributes.settings`. The screen adds a "Whisper" tab.
+- Settings are the extension's own options (storage, edited on its screen), not `contributes.settings`. The screen is part of Settings → Transcription.
   A library receives model file names only, never paths.
 - Models are pinned in `package/main.js` (sizes and sha256 from the Hugging Face API): tiny-q5_1 32,152,673 B, base-q5_1 59,707,625 B,
   small-q5_1 190,085,487 B, medium-q5_0 539,212,467 B (desktop only).
 - Android: whisper-rs-sys links `c++_shared`; `extensions/native-whisper/build.rs` puts an empty `libc++_shared.a` first in the link path and links
   with `-static-libstdc++` so the library needs no extra file.
-- The app's **Transcription** tab lists transcribers and installs pinned native extensions (`crates/alst-ext/native-pins.json`; `sha256` and `size`
-  stay empty until the release is published, and the tab then says "not published yet" and points at Install from file).
+- **Settings → Transcription** is one screen: what it is for, the transcribers' own screens inline (models, options), and it installs pinned native extensions (`crates/alst-ext/native-pins.json`; `sha256` and `size`
+  stay empty until the release is published, and the screen then says "not published yet" and points at Install from file).
 
 **Recording, library and practice (built).**
 - `alst.ui.record` is served by the main window (`ui/src/lib/ext/record.svelte.ts`): `getUserMedia` (mono, echo cancellation, noise suppression and AGC

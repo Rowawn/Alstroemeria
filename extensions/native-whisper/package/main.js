@@ -24,7 +24,7 @@ const running = new Map(); // host job -> native job
 
 const DEFAULTS = { model: "auto", threads: 0, gpu: true, vad: true };
 
-/** Options live in the extension's storage and are changed on the Whisper tab. */
+/** Options live in the extension's storage and are changed on its settings screen. */
 async function options() {
   return { ...DEFAULTS, ...((await alst.storage.get("options")) ?? {}) };
 }
@@ -86,7 +86,7 @@ export default {
     const id = chosenModel(s.model);
     const have = await files();
     if (have.get(MODELS[id].file) !== MODELS[id].size) {
-      throw new Error(`The ${id} model is not downloaded. Open the Whisper tab and download it first.`);
+      throw new Error(`The ${id} model is not downloaded. Download it under Settings → Transcription first.`);
     }
     const call = alst.native.call(
       "transcribe",

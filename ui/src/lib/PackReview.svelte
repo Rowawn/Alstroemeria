@@ -65,7 +65,7 @@
   </p>
   {#if plan.description}<p>{plan.description}</p>{/if}
   {#if !plan.languageInstalled}
-    <p class="error">This pack is for “{plan.language}”, which is not installed. Install or enable that language first (Languages tab).</p>
+    <p class="error">This pack is for “{plan.language}”, which is not installed. Install or enable that language first (Settings → Languages).</p>
   {/if}
 
   <div class="row tools">

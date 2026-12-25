@@ -259,6 +259,12 @@ fn list_works(state: State<AppState>) -> Res<Vec<Work>> {
     state.store()?.list_works().map_err(err)
 }
 
+/// Cards to review now, for the menu and Home.
+#[tauri::command(async)]
+fn review_due(state: State<AppState>, language: String, tz: i64) -> Res<usize> {
+    alst_srs::sched::due_count(state.store()?.read_conn(), &language, sync::now_ms(), tz).map_err(err)
+}
+
 #[tauri::command]
 fn list_parts(state: State<AppState>, work_id: String) -> Res<Vec<PartInfo>> {
     state.store()?.list_parts(&work_id).map_err(err)
@@ -783,6 +789,7 @@ pub fn run() {
             work_deletion,
             delete_work,
             list_parts,
+            review_due,
             create_work,
             import_epub,
             import_url,

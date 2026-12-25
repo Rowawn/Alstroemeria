@@ -4,10 +4,9 @@
   import { dictionaryImport as importing } from "./dictionary-import.svelte";
   import { api, type DictInfo, type Language } from "./api";
 
-  let { languages }: { languages: Language[] } = $props();
+  let { languages, language }: { languages: Language[]; language: string } = $props();
 
   let dicts = $state<DictInfo[]>([]);
-  let language = $state(languages[0]?.id ?? "");
   let file = $state<File | null>(null);
   let error = $state("");
 
@@ -68,6 +67,8 @@
   });
 
   onMount(refresh);
+  const nameOf = (id: string) => languages.find((l) => l.id === id)?.name ?? id;
+  const here = $derived(dicts.filter((d) => d.language === language).length);
 </script>
 
 <h1>Dictionaries</h1>
@@ -76,12 +77,13 @@
   on this device. Attribution: respect each dictionary's own license.
 </p>
 
-{#if dicts.length === 0}
-  <p class="muted">No dictionaries imported. Online lookup links in the term editor still work.</p>
+{#if here === 0}
+  <p>No dictionaries for {nameOf(language)} yet. Online lookup links in the word window still work.</p>
 {:else}
   <p class="muted">Results in the word window follow this order.</p>
   <ul bind:this={list}>
     {#each dicts as d, i (d.id)}
+      {#if d.language === language}
       <li class="row">
         <span class="order">
           <button aria-label={`Move ${d.title} up`} title="Move up" disabled={neighbour(i, -1) < 0} onclick={() => move(i, -1)}>↑</button>
@@ -98,7 +100,7 @@
           />
           <strong>{d.title}</strong>
         </label>
-        <span class="muted">{d.language} · {d.entryCount.toLocaleString()} entries{#if d.metaCount} · {d.metaCount.toLocaleString()} frequency/pitch rows{/if}</span>
+        <span class="muted">{d.entryCount.toLocaleString()} entries{#if d.metaCount} · {d.metaCount.toLocaleString()} frequency/pitch rows{/if}</span>
         {#if d.needsReimport}
           <span class="warn">Import the same file again to separate its meanings and find dictionary forms</span>
         {:else if !d.sourceId && sync.overview && sync.overview.peers.length > 0}
@@ -114,19 +116,16 @@
           }}>Delete</button
         >
       </li>
+      {/if}
     {/each}
   </ul>
   <p class="announce" role="status">{moved}</p>
 {/if}
 
-<h2>Import</h2>
+{#if dicts.length > here}<p class="muted">{dicts.length - here} for other languages: switch the language in the menu to see them.</p>{/if}
+
+<h2>Import for {nameOf(language)}</h2>
 <form onsubmit={add}>
-  <label class="row">
-    Language
-    <select bind:value={language}>
-      {#each languages as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
-    </select>
-  </label>
   <input type="file" accept=".zip,application/zip" onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)} required />
   <button class="primary" type="submit" disabled={importing.busy || !file}>{importing.busy ? "Importing…" : "Import"}</button>
 </form>

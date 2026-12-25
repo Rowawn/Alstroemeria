@@ -11,7 +11,7 @@
   "permissions": ["library:read", "media:read", "microphone", "events:read"],
   "runtime": { "type": "js", "entry": "main.js" },
   "contributes": {
-    "screens": [{ "id": "practice", "title": "Practice", "icon": "mic", "entry": "screen.html" }],
+    "screens": [{ "id": "practice", "title": "Practice", "icon": "mic", "place": "practice", "entry": "screen.html" }],
     "commands": [
       { "id": "shadow-cue", "title": "Shadow" },
       { "id": "dictation-cue", "title": "Dictation" }

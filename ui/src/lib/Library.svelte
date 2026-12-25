@@ -7,6 +7,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { errorText } from "./langdata-state.svelte";
   import { packInbox } from "./pack-inbox.svelte";
+  import { options } from "./options.svelte";
   import MediaImport from "./MediaImport.svelte";
   import PackReview from "./PackReview.svelte";
   import Podcast from "./Podcast.svelte";
@@ -14,7 +15,7 @@
   import YouTube from "./YouTube.svelte";
   import { jobs as transcribing } from "./ext/transcribe.svelte";
 
-  let { languages, onOpen }: { languages: Language[]; onOpen: (partId: string) => void } = $props();
+  let { languages, language, onOpen }: { languages: Language[]; language: string; onOpen: (partId: string) => void } = $props();
 
   let works = $state<Work[]>([]);
   let expanded = $state<string | null>(null);
@@ -24,7 +25,6 @@
 
   let tab = $state<"text" | "epub" | "url" | "media" | "podcast" | "youtube">("text");
   let ytdlp = $state(false); // YouTube tab only when yt-dlp is installed (desktop)
-  let language = $state(languages[0]?.id ?? "");
   let title = $state("");
   let text = $state("");
   let url = $state("");
@@ -41,7 +41,10 @@
   let packBusy = $state(false);
   let dragging = $state(false);
 
-  const shown = $derived(packFilter === "" ? works : works.filter((w) => (packFilter === "none" ? !w.packId : w.packId === packFilter)));
+  const nameOf = (id: string) => languages.find((l) => l.id === id)?.name ?? id;
+  const mine = $derived(works.filter((w) => w.language === language));
+  const shown = $derived(packFilter === "" ? mine : mine.filter((w) => (packFilter === "none" ? !w.packId : w.packId === packFilter)));
+  const minePacks = $derived(packs.filter((p) => p.language === language || p.id === packFilter));
   const activePack = $derived(packs.find((p) => p.id === packFilter) ?? null);
 
   async function refresh() {
@@ -62,6 +65,11 @@
     } finally {
       packBusy = false;
     }
+  }
+  /** What a pack added is shown, so the language in use becomes the pack's. */
+  function packAdded(of: string) {
+    if (of !== language && languages.some((l) => l.id === of)) options.setLanguage(of);
+    return refresh();
   }
   const openPackFile = (f: File) => openPack(() => api.packOpenFile(f));
   const openPackPath = (path: string) => openPack(() => api.packOpenPath(path));
@@ -168,17 +176,17 @@
 {#if packError}<p class="error">{packError}</p>{/if}
 {#if opened}
   {#key opened.handle}
-    <PackReview {opened} onChanged={refresh} onClose={() => (opened = null)} />
+    <PackReview {opened} onChanged={() => packAdded(opened!.plan.language)} onClose={() => (opened = null)} />
   {/key}
 {/if}
 
-{#if packs.length > 0}
+{#if minePacks.length > 0}
   <label class="row">
     Show
     <select bind:value={packFilter}>
       <option value="">All works</option>
       <option value="none">Not from a pack</option>
-      {#each packs as p (p.id)}<option value={p.id}>Pack: {p.title}</option>{/each}
+      {#each minePacks as p (p.id)}<option value={p.id}>Pack: {p.title}</option>{/each}
     </select>
   </label>
 {/if}
@@ -199,7 +207,9 @@
   </section>
 {/if}
 
-{#if shown.length === 0 && works.length > 0}
+{#if works.length > mine.length && mine.length === 0}
+  <p>Nothing in {nameOf(language)} yet. Your items in {[...new Set(works.map((w) => nameOf(w.language)))].join(", ")} are there when you switch the language in the menu.</p>
+{:else if shown.length === 0 && works.length > 0}
   <p class="muted">No works match this filter.</p>
 {:else if works.length === 0}
   <p class="muted">Nothing here yet. Add a text, an EPUB, a web article, or audio/video with subtitles below.</p>
@@ -211,7 +221,7 @@
         <button class="work" onclick={() => open(w)}>
           <strong>{w.title}</strong>
           <span class="muted">
-            {w.language} · {w.kind}{w.author ? ` · ${w.author}` : ""}{w.partCount > 1 ? ` · ${w.partCount} parts` : ""}{howFar(places[w.id])}{#if Object.values(transcribing).some((j) => j.workId === w.id)}<span class="tag"> · transcribing…</span>{/if}
+            {w.kind}{w.author ? ` · ${w.author}` : ""}{w.partCount > 1 ? ` · ${w.partCount} parts` : ""}{howFar(places[w.id])}{#if Object.values(transcribing).some((j) => j.workId === w.id)}<span class="tag"> · transcribing…</span>{/if}
           </span>
         </button>
         <button aria-label={`Rename ${w.title}`} onclick={() => (changing = { work: w, action: "rename" })}>Rename</button>
@@ -236,21 +246,15 @@
   </ul>
 {/if}
 
-<h2>Add</h2>
+<h2>Add in {nameOf(language)}</h2>
 <div class="row tabs">
-  <button class:primary={tab === "text"} onclick={() => (tab = "text")}>Text</button>
-  <button class:primary={tab === "epub"} onclick={() => (tab = "epub")}>EPUB</button>
-  <button class:primary={tab === "url"} onclick={() => (tab = "url")}>Web article</button>
-  <button class:primary={tab === "media"} onclick={() => (tab = "media")}>Audio / video</button>
-  <button class:primary={tab === "podcast"} onclick={() => (tab = "podcast")}>Podcast</button>
-  {#if ytdlp}<button class:primary={tab === "youtube"} onclick={() => (tab = "youtube")}>YouTube</button>{/if}
+  <button aria-pressed={tab === "text"} onclick={() => (tab = "text")}>Text</button>
+  <button aria-pressed={tab === "epub"} onclick={() => (tab = "epub")}>EPUB</button>
+  <button aria-pressed={tab === "url"} onclick={() => (tab = "url")}>Web article</button>
+  <button aria-pressed={tab === "media"} onclick={() => (tab = "media")}>Audio / video</button>
+  <button aria-pressed={tab === "podcast"} onclick={() => (tab = "podcast")}>Podcast</button>
+  {#if ytdlp}<button aria-pressed={tab === "youtube"} onclick={() => (tab = "youtube")}>YouTube</button>{/if}
 </div>
-<label class="row">
-  Language
-  <select bind:value={language}>
-    {#each languages as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
-  </select>
-</label>
 {#if tab === "media"}
   <MediaImport {language} onDone={refresh} />
 {:else if tab === "podcast"}
@@ -285,15 +289,25 @@
   .drop.dragging {
     border-color: var(--accent);
   }
+  form .primary {
+    align-self: flex-start;
+  }
+  .head h1 {
+    margin: 0;
+  }
   .head {
+    margin-bottom: var(--sp-3);
     align-items: center;
     justify-content: space-between;
   }
   .button {
     cursor: pointer;
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    border: 1px solid var(--ctl-line);
+    border-radius: var(--r-ctl);
     padding: 0.3rem 0.7rem;
+    min-height: var(--ctl-h);
+    display: inline-flex;
+    align-items: center;
   }
   .packview {
     border: 1px solid var(--border);
@@ -335,6 +349,7 @@
     align-items: flex-start;
     flex: 1;
     min-width: 0;
+    padding: var(--sp-2) var(--sp-3);
     text-align: left;
     overflow-wrap: anywhere;
   }

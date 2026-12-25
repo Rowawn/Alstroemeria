@@ -1,4 +1,4 @@
-// LAN sync state shared by the top bar, the Devices tab and the views that refresh on `sync://applied` (SPEC §9.7).
+// LAN sync state shared by the menu, Settings → Devices and the views that refresh on `sync://applied` (SPEC §9.7).
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 

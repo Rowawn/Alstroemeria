@@ -6,11 +6,17 @@
 ///
 /// Browsers paint an `<iframe>` on opaque white while its colour scheme differs from its document's, which is the
 /// case for a new, still empty frame in a dark page. `color-scheme: normal` keeps such frames see-through.
+///
+/// A small script also tells the host how tall the page is, for screens shown in the middle of one of the app's own.
 pub fn with_theme(html: &[u8], theme: &str) -> Vec<u8> {
-    let style = format!("<style>@layer alst-theme {{\n{theme}\niframe {{ color-scheme: normal; }}\n}}</style>");
+    let style = format!("<style>@layer alst-theme {{\n{theme}\niframe {{ color-scheme: normal; }}\n}}</style>{SIZE}");
     let at = insertion_point(html);
     [&html[..at], style.as_bytes(), &html[at..]].concat()
 }
+
+/// The page's height comes from its content, not from the frame it is in. Pages need no SDK for this.
+const SIZE: &str = "<script>new ResizeObserver(() => parent.postMessage(\
+{ type: 'alst-size', height: Math.ceil(document.documentElement.getBoundingClientRect().height) }, '*')).observe(document.documentElement)</script>";
 
 /// After `<head>`, else after `<html>`, else after the doctype (which must stay first), else at the start.
 fn insertion_point(html: &[u8]) -> usize {
@@ -38,7 +44,8 @@ mod tests {
     fn theme_comes_first_but_after_the_doctype() {
         let p = page("<!DOCTYPE html><html lang=en>\n<head>\n<link rel=stylesheet href=a.css></head><header>x</header>");
         assert!(p.starts_with("<!DOCTYPE html><html lang=en>\n<head><style>@layer alst-theme {\n:root{--bg:#000}"), "{p}");
-        assert!(p.contains("</style>\n<link rel=stylesheet"));
+        assert!(p.contains("</style><script>new ResizeObserver("));
+        assert!(p.contains("</script>\n<link rel=stylesheet"));
         assert!(page("<!doctype html>\n<meta charset=utf-8>").starts_with("<!doctype html><style>"));
         assert!(page("<!doctype html><header>x</header>").starts_with("<!doctype html><style>"));
         assert!(page("<p>x").starts_with("<style>"));

@@ -21,7 +21,7 @@ const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
 const state = {
   view: "practice", activity: "shadow", error: "", notice: "",
   options: { ...DEFAULTS },
-  works: null, language: "", work: null, parts: [], part: null, cueIx: 0,
+  works: null, appLanguage: "", language: "", work: null, parts: [], part: null, cueIx: 0,
   shadow: { phase: "idle", rec: null, result: null, msg: "" },
   dictation: { typed: "", replays: 0, result: null, startedAt: 0 },
   pairs: { sets: null, set: null, round: null, ix: 0, answered: null, results: [], voiceMissing: false, busy: false },
@@ -41,7 +41,16 @@ const saveOptions = () => alst.call("storage.set", { key: "options", value: stat
 async function loadWorks() {
   state.works = await alst.library.works({ timed: true });
   const langs = [...new Set(state.works.map((w) => w.language))];
-  if (!langs.includes(state.language)) state.language = langs[0] ?? "";
+  if (!langs.includes(state.language)) state.language = state.appLanguage || (langs[0] ?? "");
+}
+
+/** Material and drills follow the language chosen in the app. */
+function setLanguage(id) {
+  if (id === state.language) return;
+  forgetRecording();
+  stopAudio();
+  Object.assign(state, { language: id, work: null, parts: [], part: null, cueIx: 0, error: "" });
+  Object.assign(state.pairs, { sets: null, set: null, round: null, ix: 0, answered: null, results: [], voiceMissing: false });
 }
 
 async function openWork(workId, partId) {
@@ -387,13 +396,12 @@ function settingsView() {
 
 function pickerView(withMaterial = true) {
   const w = state.works ?? [];
-  const langs = [...new Set(w.map((x) => x.language))];
   const mine = w.filter((x) => x.language === state.language);
   if (!state.works) return [$("p", { className: "muted" }, "Loading…")];
   if (!w.length) return [$("p", { className: "muted" }, "Shadowing and dictation need audio with timed text: add an episode, a video with subtitles, or a song with lyrics, or transcribe an audio file first.")];
   return [
-    langs.length > 1 && $("label", {}, "Language", $("select", { on: { change: (e) => { state.language = e.target.value; state.work = null; state.part = null; state.pairs.sets = null; render(); } } }, ...langs.map((l) => $("option", { value: l, selected: l === state.language }, l)))),
-    withMaterial && $("label", {}, "Material", $("select", { on: { change: guard(async (e) => { if (e.target.value) { await openWork(e.target.value); render(); } }) } }, $("option", { value: "" }, "Choose…"), ...mine.map((x) => $("option", { value: x.id, selected: state.work?.id === x.id }, x.title)))),
+    withMaterial && !mine.length && $("p", { className: "muted" }, "Nothing in this language has audio with timed text yet: add an episode, a video with subtitles, or a song with lyrics, or transcribe an audio file first."),
+    withMaterial && mine.length > 0 && $("label", {}, "Material", $("select", { on: { change: guard(async (e) => { if (e.target.value) { await openWork(e.target.value); render(); } }) } }, $("option", { value: "" }, "Choose…"), ...mine.map((x) => $("option", { value: x.id, selected: state.work?.id === x.id }, x.title)))),
     withMaterial && state.parts.length > 1 && $("label", {}, "Part", $("select", { on: { change: guard(async (e) => { await openPart(e.target.value); render(); }) } }, ...state.parts.map((p, i) => $("option", { value: p.id, selected: state.part?.id === p.id }, p.title ?? `Part ${i + 1}`)))),
   ];
 }
@@ -463,6 +471,25 @@ alst.on("open", guard(async (p) => {
     }
   }
   render();
+}));
+
+alst.on("language", guard(async (id) => {
+  state.appLanguage = id;
+  if (id === state.language) return;
+  setLanguage(id);
+  if (state.activity === "pairs") await loadPairs();
+  render();
+}));
+
+// The app keeps this screen loaded when the learner goes elsewhere: it falls silent, and looks for new material on return.
+alst.on("visible", guard(async (yes) => {
+  if (!yes) {
+    stopAudio();
+    await alst.tts.stop();
+  } else if (state.works) {
+    await loadWorks();
+    if (state.view === "practice" && !state.part) render();
+  }
 }));
 
 (async () => {

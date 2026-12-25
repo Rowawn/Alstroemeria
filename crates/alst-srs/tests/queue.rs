@@ -122,3 +122,21 @@ fn the_policy_follows_the_deck_kind_and_answers_are_recorded() {
     assert_eq!(ev[0].payload["example"]["start"], 7);
     assert_eq!(ev[0].payload["before"]["queue"], "new");
 }
+
+#[test]
+fn the_due_count_is_for_one_language_and_decks_without_one() {
+    let mut s = setup();
+    config(&mut s, "c", 20, 200, false);
+    for (id, language, notes) in [("es", Some("es"), 3), ("ja", Some("ja"), 2), ("any", None, 1)] {
+        deck(&mut s, id, id, "classic", "c");
+        s.srs_put("decks", id, &[("language", language.map(str::to_string).into())]).unwrap();
+        for n in 0..notes {
+            note(&mut s, &format!("{id}{n}"), id, 1);
+        }
+    }
+    let due = |s: &alst_core::Store, l| sched::due_count(s.read_conn(), l, T0, 0).unwrap();
+    assert_eq!((due(&s, "es"), due(&s, "ja"), due(&s, "ko")), (4, 3, 1));
+    let first = sched::queue_for(s.read_conn(), "es", T0, 0).unwrap()[0].card_id.clone();
+    replay::answer(&mut s, &first, Rating::Easy, 1000, None, T0, 0).unwrap();
+    assert_eq!(due(&s, "es"), 3);
+}

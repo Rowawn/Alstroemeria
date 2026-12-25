@@ -1,4 +1,4 @@
-// The Whisper tab: models (download, delete, choose), options, and a benchmark.
+// Whisper's part of Settings → Transcription: models (download, delete, choose), options, and a benchmark.
 import { alst } from "./panel.js";
 
 const app = document.getElementById("app");

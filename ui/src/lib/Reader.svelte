@@ -17,13 +17,15 @@
   import Shortcuts from "./Shortcuts.svelte";
   import TermEditor from "./TermEditor.svelte";
 
-  let { partId, start, languages, onOpen, onBack }: {
+  let { partId, start, languages, onOpen, onBack, from }: {
     partId: string;
     /** Open at this offset, to look at a sentence: the learner's place in the work stays where it is. */
     start?: number;
     languages: Language[];
     onOpen: (partId: string) => void;
     onBack: () => void;
+    /** Where Back goes. */
+    from: string;
   } = $props();
 
   /** Remembers the "mark remaining new words as known" box on this device. */
@@ -470,9 +472,10 @@
   const unitAt = (offset: number) => units.findIndex((u) => u.end > offset);
   const elementOf = (i: number) => textEl?.querySelector<HTMLElement>(`[data-i="${i}"]`);
 
-  /** The part of the window where text can be read: below the player, above a word window docked at the bottom. */
+  /** The part of the window where text can be read: below the menu and the player, above a word window docked at the bottom. */
   function readable() {
-    const top = Math.max(0, playerEl?.getBoundingClientRect().bottom ?? 0);
+    const menu = textEl ? parseFloat(getComputedStyle(textEl).scrollMarginTop) || 0 : 0;
+    const top = Math.max(menu, playerEl?.getBoundingClientRect().bottom ?? 0);
     const side = sideEl && getComputedStyle(sideEl);
     // It grows as the word loads, so count its full height.
     const covered = side?.position === "fixed" ? parseFloat(side.maxHeight) || sideEl!.offsetHeight : 0;
@@ -723,14 +726,14 @@
   <div class="layout" class:open={!!sel || !!detached || !!openPanelRef}>
     <div class="main">
       <div class="row bar">
-        <button onclick={onBack}>← Library</button>
+        <button onclick={onBack}>← {from}</button>
         <strong>{view.work.title}</strong>
         <span class="muted">
           {view.parts[idx]?.title ?? `Part ${idx + 1}`} ({idx + 1}/{view.parts.length})
         </span>
         {#each panels as { ext, panel } (ext.id + panel.id)}
           <button
-            class:primary={openPanelRef?.ext.id === ext.id && openPanelRef.panelId === panel.id}
+            aria-pressed={openPanelRef?.ext.id === ext.id && openPanelRef.panelId === panel.id}
             onclick={() =>
               (openPanelRef = openPanelRef?.ext.id === ext.id && openPanelRef.panelId === panel.id ? null : { ext, panelId: panel.id })}
             >{panel.title}</button
@@ -798,7 +801,7 @@
               <div class="row controls">
                 <button onclick={() => step(-1)} aria-label="Previous sentence" disabled={cues.length < 2}>⏮</button>
                 <button onclick={() => step(1)} aria-label="Next sentence" disabled={cues.length < 2}>⏭</button>
-                <button class:primary={repeat} aria-pressed={repeat} onclick={toggleRepeat}>↻ Repeat sentence</button>
+                <button aria-pressed={repeat} onclick={toggleRepeat}>↻ Repeat sentence</button>
                 <label class="row">
                   Speed
                   <select bind:value={rate}>
@@ -930,6 +933,7 @@
 
 <style>
   .cue-action {
+    min-height: 32px;
     margin-left: 0.4rem;
     font-size: 0.78rem;
     padding: 0.1rem 0.5rem;
@@ -949,6 +953,7 @@
     gap: 1rem;
   }
   .text {
+    scroll-margin-top: var(--frame-top);
     white-space: pre-wrap;
     line-height: 2;
     font-size: 1.15rem;
@@ -965,7 +970,7 @@
   }
   .player {
     position: sticky;
-    top: 0;
+    top: var(--frame-top);
     z-index: 4;
     background: var(--bg);
     padding: 0.4rem 0;
@@ -998,6 +1003,7 @@
   }
   .cue-play {
     flex: none;
+    min-height: 32px;
     font-size: 0.7rem;
     min-width: 4.2rem;
     padding: 0.1rem 0.3rem;
@@ -1005,6 +1011,15 @@
   }
   .ctext {
     flex: 1;
+  }
+  @media (max-width: 40rem) {
+    /* The sentence keeps the line; its buttons go below it. */
+    .cue {
+      flex-wrap: wrap;
+    }
+    .ctext {
+      flex-basis: 65%;
+    }
   }
   .w {
     cursor: pointer;
@@ -1099,16 +1114,16 @@
     }
     .side {
       position: sticky;
-      top: 1rem;
+      top: calc(var(--frame-top) + 1rem);
       align-self: start;
-      max-height: calc(100vh - 2rem);
+      max-height: calc(100vh - var(--frame-top) - 2rem);
       overflow: auto;
     }
   }
   @media (max-width: 899px) {
     .side {
       position: fixed;
-      left: 0;
+      left: var(--frame-left);
       right: 0;
       bottom: 0;
       max-height: 60vh;

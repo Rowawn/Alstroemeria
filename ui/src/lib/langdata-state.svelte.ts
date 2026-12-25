@@ -18,10 +18,10 @@ export const needsLangData = (error: unknown): string | null => {
   return m ? m[1] : null;
 };
 
-/** Error text for places that can't show the download card: names the Languages tab. */
+/** Error text for places that can't show the download card: names the place that can. */
 export const errorText = (error: unknown): string => {
   const id = needsLangData(error);
-  return id ? "This language needs its language data. Open the Languages tab to download it." : String(error);
+  return id ? "This language needs its language data. Download it under Settings → Languages." : String(error);
 };
 
 export const megabytes = (bytes: number) => (bytes >= 1 << 20 ? `${Math.round(bytes / (1 << 20))} MB` : "a few MB");

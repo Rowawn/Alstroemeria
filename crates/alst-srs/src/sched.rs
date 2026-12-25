@@ -212,6 +212,13 @@ fn done_today(conn: &Connection, since: i64) -> Result<Done> {
     Ok(d)
 }
 
+/// How many cards are offered right now in a language's decks; decks without a language count for every language.
+pub fn due_count(conn: &Connection, language: &str, now: i64, tz_offset_min: i64) -> Result<usize> {
+    let mut stmt = conn.prepare("SELECT id FROM decks WHERE deleted = 0 AND (language IS NULL OR language = ?1)")?;
+    let decks: HashSet<String> = stmt.query_map([language], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    Ok(plan(conn, now, tz_offset_min)?.items.iter().filter(|i| decks.contains(&i.deck_id)).count())
+}
+
 /// Build today's queue for the whole collection and the per-deck counts, with daily limits per deck tree and
 /// sibling burying (SPEC §11.3), without cards that have no meaning to show (§11.5). `tz_offset_min` is the local offset east of UTC.
 pub fn plan(conn: &Connection, now: i64, tz_offset_min: i64) -> Result<Plan> {

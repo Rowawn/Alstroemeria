@@ -60,7 +60,7 @@ export type Contributes = {
   panels: { id: string; title: string; entry: string; placement: string }[];
   commands: { id: string; title: string; context?: "reader" | "term" | "global" }[];
   lookupProviders: { id: string; title: string }[];
-  screens: { id: string; title: string; icon?: string; entry: string }[];
+  screens: { id: string; title: string; icon?: string; place?: "review" | "practice"; entry: string }[];
   termActions: { id: string; title: string; command: string }[];
   transcribers?: { id: string; title: string; languages: string[] }[];
   cueActions?: { id: string; title: string; command: string }[];

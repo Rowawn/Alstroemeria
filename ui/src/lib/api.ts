@@ -322,6 +322,8 @@ export const api = {
     invoke<ScanResult[]>("lookup_scan", { language, text, maxLen: maxLen ?? null }),
   dictMeta: (language: string, term: string, mode: "freq" | "pitch", reading?: string) =>
     invoke<MetaResult[]>("dict_meta", { language, term, reading: reading ?? null, mode }),
+  /** How many cards Review would ask right now in a language, cards of decks without a language included. */
+  reviewDue: (language: string) => invoke<number>("review_due", { language, tz: -new Date().getTimezoneOffset() }),
   finishPart: (partId: string, markKnown: boolean, durationMs: number) =>
     invoke<{ marked: number; undo: string | null }>("finish_part", { partId, markKnown, durationMs }),
   undoFinish: (undo: string) => invoke<number>("undo_finish", { undo }),

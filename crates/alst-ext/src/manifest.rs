@@ -90,13 +90,16 @@ pub struct CommandDecl {
     pub context: Option<String>,
 }
 
-/// A top-level tab that renders a full-size sandboxed frame (SPEC §11.1).
+/// A screen: a full-size sandboxed frame (SPEC §11.1).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScreenDecl {
     pub id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// The fixed place of the app this screen fills (SPEC §11.1); without one it is listed in Settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     pub entry: String,
 }
 
@@ -429,6 +432,11 @@ impl Manifest {
             if sc.title.trim().is_empty() || sc.title.len() > 40 {
                 return bad(format!("screen '{}' needs a title of 1-40 characters", sc.id));
             }
+            if let Some(place) = &sc.place {
+                if !["review", "practice"].contains(&place.as_str()) {
+                    return bad(format!("screen '{}': unknown place '{place}'", sc.id));
+                }
+            }
         }
         for a in &c.cue_actions {
             if !is_ident(&a.id, "-_.") || !seen.insert(("cueAction", a.id.as_str())) {
@@ -703,6 +711,12 @@ mod tests {
         assert!(ok(v).is_err(), "duplicate screen id");
         let mut v = good.clone();
         v["screens"][0]["title"] = "".into();
+        assert!(ok(v).is_err());
+        // A screen can ask for one of the app's fixed places, and only those.
+        let mut v = good.clone();
+        v["screens"][0]["place"] = "review".into();
+        assert_eq!(ok(v.clone()).unwrap().contributes.screens[0].place.as_deref(), Some("review"));
+        v["screens"][0]["place"] = "home".into();
         assert!(ok(v).is_err());
         // Declarative extensions can't contribute screens (they have no code to serve them).
         assert!(with(|v| { v["runtime"] = serde_json::json!({ "type": "declarative" }); v["contributes"] = serde_json::json!({ "screens": [{ "id": "s", "title": "S", "entry": "s.html" }] }); }).is_err());

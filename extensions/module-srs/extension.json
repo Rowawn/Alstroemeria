@@ -11,7 +11,7 @@
   "permissions": ["srs:write", "terms:read", "events:read"],
   "runtime": { "type": "js", "entry": "main.js" },
   "contributes": {
-    "screens": [{ "id": "review", "title": "Review", "icon": "cards", "entry": "screen.html" }],
+    "screens": [{ "id": "review", "title": "Review", "icon": "cards", "place": "review", "entry": "screen.html" }],
     "commands": [
       { "id": "add-to-review", "title": "Add to review" },
       { "id": "mine-sentence", "title": "Mine sentence" }

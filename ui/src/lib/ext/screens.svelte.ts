@@ -1,3 +1,5 @@
+import { route } from "../route.svelte";
+
 // UI state for extension screens (SPEC §11.1): the overlay opened by `alst.ui.openScreen` and the file prompt.
 
 export const screens = $state<{
@@ -9,19 +11,18 @@ export const screens = $state<{
 
 let nonce = 0;
 
-/** A part the extension asked the reader to open; the page shell takes it and clears it. */
-export const nav = $state<{ part: { partId: string; start?: number } | null }>({ part: null });
-
+/** A part the extension asked the reader to open. */
 export function openPart(partId: string, start?: number) {
-  if (partId) nav.part = { partId, start };
+  if (partId) route.read(partId, start);
 }
 
 export function openScreen(extId: string, screenId: string, payload: unknown) {
   screens.overlay = { extId, screenId, payload, nonce: ++nonce };
+  route.overlay();
 }
 
 export function closeScreen() {
-  screens.overlay = null;
+  if (route.now.overlay) route.back();
 }
 
 export function pickFile(extId: string, accept: string): Promise<{ uploadId: string; name: string } | null> {

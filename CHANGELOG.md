@@ -7,6 +7,12 @@ their own versions.
 ## [Unreleased]
 
 ### Added
+- A new frame for the app: Home, Library, Review, Practice and Settings, in a bar on top or a slim sidebar (Settings → Appearance; remembered
+  on each device), and a tab bar along the bottom on phones. Review shows how many cards are waiting.
+- Home: continue where you left off, and how many cards are due.
+- One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
+- Review and Practice keep what you were doing when you go elsewhere and come back, silently.
+- On Android, Back goes one step back instead of closing the app.
 - The app remembers where you are in each text, recording and video, and opens it there again, on your other devices too. The library shows how far
   you are. Playback never starts by itself.
 - Library items can be renamed and deleted, on all your devices. Before deleting, the app says what goes (the text, and the audio or video
@@ -22,14 +28,17 @@ their own versions.
   field for the meaning, and a suggestion from the dictionary where there is one.
 - A conjugated word shows the definition of its dictionary form and how it relates to it, such as "third-person plural
   preterite of hablar", and proposes that form as parent, saved when you pick a status. Words with several possible forms
-  (casas: casa, casar) offer each and choose none. The Languages tab has a choice between English and Spanish wording.
-- Dictionaries can be put in order (arrows in the Dictionaries tab); results in the word window follow it, and it syncs.
+  (casas: casa, casar) offer each and choose none. Settings → Languages has a choice between English and Spanish wording.
+- Dictionaries can be put in order (arrows in Settings → Dictionaries); results in the word window follow it, and it syncs.
 - Review has a speaker button that mutes and unmutes sound on this device. Before the first sound of a session it counts
   down, "Audio in 3…", so there is time to mute.
 - The word window says "Saved" when a word was saved, and says so if it was not.
 - Extensions: `alst.storage.local`, a key/value store that stays on the device.
 
 ### Changed
+- A new look, light and dark.
+- Dictionaries, languages, transcription, devices, extensions, export and updates are now all in Settings.
+- Transcription is one screen: Whisper's models and options are part of it.
 - When a sync breaks off, the app tries again by itself, up to three times. If that doesn't work, or can't, Devices says in one sentence what
   happened and what to do, for example which of the two devices needs an update. A device that is just asleep or away is no longer shown as an
   error, and "Sync now" always gives an answer.
@@ -47,8 +56,8 @@ their own versions.
 - When a word was put in review on one device while another saved its parent, its card stayed behind with its history, and was never shown. It now
   joins the parent's card with every answer. Cards already left behind are repaired at start.
 - Some words listed as needing a meaning stayed there after one was typed.
-- Adding a second dictionary while one was being imported could freeze the app until the second was done. The Dictionaries tab now keeps showing
-  the import when you leave the tab and come back.
+- Adding a second dictionary while one was being imported could freeze the app until the second was done. The Dictionaries screen now keeps showing
+  the import when you leave it and come back.
 - Deleting a large dictionary no longer blocks the app: it disappears at once and is cleared away in the background.
 - The dictionary form of a word is found in the next dictionary when the first one lists the word only under an idiom.
 - "Mark remaining new words as known" also marks words that are saved but still New, such as a dictionary form that was only saved as a parent;

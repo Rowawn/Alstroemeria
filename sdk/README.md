@@ -85,6 +85,8 @@ consistent. Background is reserved for term status.
   const stats = await alst.send({ type: "stats" });     // → your worker's onPanelMessage
   const terms = await alst.call("terms.get", { language: "es", texts: ["hola"] });   // permitted alst.* calls
   alst.on("refresh", () => {});                         // the reader's data changed
+  alst.on("language", (id) => {});                      // screens: the language chosen in the app, now and on change
+  alst.on("visible", (yes) => {});                      // screens: hidden ones may stay loaded; stop sound and recording
   alst.ui.openTerm("es", "hola");
 </script>
 ```

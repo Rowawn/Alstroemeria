@@ -35,7 +35,7 @@ certificates yet), so each system warns on first run:
 - **Android**: download the `.apk` for your phone (`arm64-v8a` for nearly every phone made since 2017, or the
   universal one) and allow installing from your browser when Android asks.
 
-Japanese and Korean need their word dictionary, a one-time download of 10 to 20 MB (Languages tab). You can also
+Japanese and Korean need their word dictionary, a one-time download of 10 to 20 MB (Settings → Languages). You can also
 import it from a file, or a paired device sends it to you the next time you sync.
 
 ## Releasing

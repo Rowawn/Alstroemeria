@@ -3,16 +3,25 @@
   import { listen } from "@tauri-apps/api/event";
   import { api, type Language } from "./api";
   import { extHost } from "./ext";
-  import { openScreen } from "./ext/screens.svelte";
+  import { screenKey, type ExtScreen } from "./ext/places";
+  import ScreenHost from "./ScreenHost.svelte";
   import type { ExtInfo } from "./ext/types";
   import { errorText } from "./langdata-state.svelte";
   import { toast } from "./notify.svelte";
 
-  let { languages, onOpenExtensions, onChanged }: { languages: Language[]; onOpenExtensions: () => void; onChanged: () => void } = $props();
+  let { languages, language, screens, onOpenExtensions, onChanged }: {
+    languages: Language[];
+    language: string;
+    /** The transcribers' own screens (models, options), shown here as part of this one. */
+    screens: ExtScreen[];
+    onOpenExtensions: () => void;
+    onChanged: () => void;
+  } = $props();
 
   type Pin = Awaited<ReturnType<typeof api.nativePins>>[number];
   let pins = $state<Pin[]>([]);
-  let transcribers = $state<{ ext: ExtInfo; title: string; languages: string[] }[]>([]);
+  let transcribers = $state<{ ext: ExtInfo; title: string; languages: string[] }[] | null>(null);
+  let off = $state<ExtInfo[]>([]);
   let sure = $state(false);
   let busy = $state("");
   let progress = $state<{ done: number; total: number } | null>(null);
@@ -27,6 +36,7 @@
       transcribers = list.extensions
         .filter((e) => e.enabled && !e.blocked)
         .flatMap((ext) => (ext.contributes.transcribers ?? []).map((t) => ({ ext, title: t.title, languages: t.languages })));
+      off = list.extensions.filter((e) => (!e.enabled || e.blocked) && e.contributes.transcribers?.length);
       onChanged();
     } catch (e) {
       error = errorText(e);
@@ -60,37 +70,37 @@
   const langName = (id: string) => (id === "*" ? "every language" : (languages.find((l) => l.id === id)?.name ?? id));
 </script>
 
-<h2>Transcription</h2>
+<h1>Transcription</h1>
 <p class="muted">
   Turn audio and video with no subtitles into text you can read and click, on this device. A part with audio and no text shows a
   Transcribe button in the reader.
+  {#if transcribers?.length === 0 && !off.length}Nothing that can do this is installed yet.{/if}
 </p>
 
 {#if error}<p class="error">{error}</p>{/if}
 
-<div class="card">
-  <h3>Installed transcribers</h3>
-  {#each transcribers as t (t.ext.id + t.title)}
-    <div class="row">
-      <strong>{t.title}</strong>
-      <span class="muted">{t.ext.name} · {t.languages.map(langName).join(", ")}</span>
-      <span class="grow"></span>
-      {#each t.ext.contributes.screens ?? [] as s (s.id)}
-        <button onclick={() => openScreen(t.ext.id, s.id, null)}>Models and options…</button>
-      {/each}
-    </div>
+{#each transcribers ?? [] as t (t.ext.id + t.title)}
+  {@const own = screens.filter((s) => s.ext.id === t.ext.id)}
+  {#each own as s (screenKey(s))}
+    <ScreenHost ext={s.ext} screenId={s.id} {language} inline />
   {:else}
-    <p class="muted">None yet.</p>
+    <div class="box"><strong>{t.title}</strong> <span class="muted">{t.ext.name} · {t.languages.map(langName).join(", ")}</span></div>
   {/each}
-</div>
+{/each}
+{#each off as e (e.id)}
+  <div class="box row">
+    <span class="grow">{e.name} is {e.blocked ? "blocked" : "turned off"}.</span>
+    <button onclick={onOpenExtensions}>Open Extensions</button>
+  </div>
+{/each}
 
 {#each pins.filter((p) => !p.installedVersion) as p (p.id)}
-  <div class="card">
+  <div class="box">
     <h3>{p.name}</h3>
     {#if !p.availableHere}
       <p class="muted">Not available on this device.</p>
     {:else if !p.published}
-      <p class="muted">This version has not been published yet. If you have the <code>.alext</code> file, install it from the Extensions tab.</p>
+      <p class="muted">This version has not been published yet. If you have the <code>.alext</code> file, install it under Settings → Extensions.</p>
       <button onclick={onOpenExtensions}>Open Extensions</button>
     {:else}
       <p class="danger">
@@ -104,25 +114,21 @@
         </button>
         {#if progress && busy === p.id}<progress max={progress.total || 1} value={progress.done}></progress>{/if}
       </div>
-      <p class="muted small">After installing, open <em>Models and options</em> to download a speech model (about 60-190 MB).</p>
+      <p class="muted small">After installing, download a speech model here (about 60-190 MB).</p>
     {/if}
   </div>
 {/each}
 
 <style>
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 0.7rem 0.9rem;
-    margin: 0.6rem 0;
+  .box {
+    margin: var(--sp-3) 0;
   }
-  .grow {
-    flex: 1;
+  .box h3 {
+    margin-top: 0;
   }
   .danger {
-    color: #b3261e;
-    border: 1px solid #b3261e;
+    color: var(--danger);
+    border: 1px solid var(--danger);
     border-radius: 8px;
     padding: 0.4rem 0.6rem;
   }

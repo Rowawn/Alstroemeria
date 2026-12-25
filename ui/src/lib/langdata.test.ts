@@ -12,7 +12,7 @@ describe("language data errors", () => {
     expect(needsLangData("something else")).toBeNull();
   });
   it("explains it where no card fits", () => {
-    expect(errorText("langdata:ja-ipadic")).toContain("Languages tab");
+    expect(errorText("langdata:ja-ipadic")).toContain("Settings → Languages");
     expect(errorText("boom")).toBe("boom");
   });
   it("formats sizes", () => {

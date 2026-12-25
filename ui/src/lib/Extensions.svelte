@@ -7,10 +7,9 @@
   import type { ExtInfo, ExtensionList, PackageInfo, ResolvedView, SettingSchema } from "./ext/types";
   import { toast } from "./notify.svelte";
 
-  let { languages }: { languages: Language[] } = $props();
+  let { languages, language, onChanged }: { languages: Language[]; language: string; onChanged: () => void } = $props();
 
   let list = $state<ExtensionList | null>(null);
-  let language = $state(languages[0]?.id ?? "");
   let resolved = $state<ResolvedView | null>(null);
   let error = $state("");
   let expanded = $state<string | null>(null);
@@ -27,6 +26,7 @@
       list = await api.extensions();
       resolved = language ? await api.resolveExtensions(language) : null;
       error = "";
+      onChanged();
     } catch (e) {
       error = String(e);
     }
@@ -41,7 +41,6 @@
     }
   });
 
-  onMount(refresh);
   $effect(() => {
     void language;
     void refresh();
@@ -159,13 +158,7 @@
 </script>
 
 <div class="row head">
-  <h2>Extensions</h2>
-  <label class="row">
-    Language
-    <select bind:value={language}>
-      {#each languages as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
-    </select>
-  </label>
+  <h1>Extensions</h1>
   <label class="install">
     <!-- No `accept`: Android's file picker greys out extensions it has no MIME type for (.alext). -->
     <input type="file" onchange={chooseFile} hidden />
@@ -217,7 +210,7 @@
 
 {#if resolved && resolved.providerChoices.length}
   <div class="card">
-    <h3>Providers for {language}</h3>
+    <h3>Providers for {languages.find((l) => l.id === language)?.name}</h3>
     <p class="muted small">Several extensions provide the same capability; exactly one is used.</p>
     {#each resolved.providerChoices as c (c.capability)}
       <label class="row">
@@ -232,7 +225,7 @@
 
 {#if resolved && resolved.decoratorOrder.length > 1}
   <div class="card">
-    <h3>Decorator order for {language}</h3>
+    <h3>Decorator order for {languages.find((l) => l.id === language)?.name}</h3>
     <p class="muted small">Earlier decorators win when two set the same colour, underline or ruby text.</p>
     {#each resolved.decoratorOrder as id, i (id)}
       <div class="row">
@@ -400,13 +393,13 @@
     color: var(--muted);
   }
   .tag.native {
-    color: #fff;
-    background: #b3261e;
-    border-color: #b3261e;
+    color: var(--on-danger);
+    background: var(--danger);
+    border-color: var(--danger);
   }
   .danger {
-    color: #b3261e;
-    border: 1px solid #b3261e;
+    color: var(--danger);
+    border: 1px solid var(--danger);
     border-radius: 8px;
     padding: 0.4rem 0.6rem;
     margin: 0.4rem 0;
@@ -415,13 +408,13 @@
     font-size: 0.85rem;
   }
   .status.ok {
-    color: #2e8b57;
+    color: var(--ok);
   }
   .status.warn {
-    color: #b8860b;
+    color: var(--warn);
   }
   .status.err {
-    color: #d03050;
+    color: var(--danger);
   }
   .status.muted {
     color: var(--muted);
@@ -434,7 +427,7 @@
     padding-left: 1.2rem;
   }
   li.warn {
-    color: #b8860b;
+    color: var(--warn);
   }
   .btn {
     display: inline-block;

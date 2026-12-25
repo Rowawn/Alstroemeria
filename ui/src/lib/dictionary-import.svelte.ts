@@ -1,6 +1,6 @@
 import { api } from "./api";
 
-/** The dictionary import in progress. It takes minutes, so it outlives the Dictionaries tab: leaving the tab doesn't stop it. */
+/** The dictionary import in progress. It takes minutes, so it outlives the Dictionaries section: leaving it doesn't stop it. */
 class DictionaryImport {
   /** Name of the file being imported. */
   file = $state<string | null>(null);

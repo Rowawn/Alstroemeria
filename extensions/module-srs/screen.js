@@ -16,7 +16,7 @@ const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const srs = alst.srs;
 const call = (p) => p.catch((e) => { state.error = e.message; render(); throw e; });
 
-const state = { view: "decks", error: "", decks: null, session: null, browse: null, notice: "" };
+const state = { language: "", view: "decks", error: "", decks: null, session: null, browse: null, notice: "" };
 
 function fmtIn(ms) {
   const m = ms / 60000;
@@ -51,8 +51,17 @@ async function render() {
 
 // ---- decks -------------------------------------------------------------------------------------
 
+/** The decks of the language chosen in the app, and those that belong to none. */
+async function loadDecks() {
+  const all = await srs.decks({ tz });
+  state.otherDecks = 0;
+  state.decks = all.filter((d) => !state.language || !d.language || d.language === state.language || (state.otherDecks++, false));
+  return state.decks;
+}
+
 async function viewDecks() {
-  state.decks = await srs.decks({ tz });
+  await loadDecks();
+  if (!state.decks.length && state.otherDecks) return $("p", { className: "muted" }, "No decks for this language yet. Add a word to review from the reader.");
   if (!state.decks.length) return $("p", { className: "muted" }, "No decks yet. Add a word to review from the reader, or import an Anki deck under Import / export.");
   const act = (fn) => async (e) => { e.stopPropagation(); try { await fn(); } catch (err) { state.error = err.message; } render(); };
   return $("div", {}, await heldBack(), $("table", {},
@@ -77,7 +86,7 @@ const HELD_SHOWN = 10;
 
 /** The words held back because their card would have no answer, each with a field to give it one. */
 async function heldBack() {
-  const words = await srs.heldBack();
+  const words = (await srs.heldBack()).filter((w) => !state.language || !w.language || w.language === state.language);
   if (!words.length) return null;
   const drafts = (state.drafts ??= {}); // what is typed survives a redraw
   const shown = state.allHeld ? words : words.slice(0, HELD_SHOWN);
@@ -107,6 +116,9 @@ async function heldBack() {
 
 // ---- review ------------------------------------------------------------------------------------
 
+/** Nothing starts to play while the learner is elsewhere in the app. */
+const autoplay = (source) => audio.autoplay(state.hidden ? null : source);
+
 async function startReview(deck) {
   state.session = { deck, card: null, shown: false, last: null, shownAt: 0, done: false };
   state.view = "review";
@@ -135,7 +147,7 @@ async function nextCard() {
   if (state.session !== s) return; // left Review while the card was loading
   render();
   // Anki's autoplay: the question's sound plays when the card appears.
-  audio.autoplay(firstSound(s.card, "front"));
+  autoplay(firstSound(s.card, "front"));
 }
 
 function cardDoc(card, side) {
@@ -259,7 +271,7 @@ function showAnswer() {
   s.shown = true;
   render();
   // The sentence's audio plays with the answer.
-  audio.autoplay(firstSound(s.card, "back"));
+  autoplay(firstSound(s.card, "back"));
 }
 
 async function answer(rating) {
@@ -321,7 +333,7 @@ async function openEditor(noteId, after) {
 
 async function viewBrowse() {
   const b = (state.browse ??= { text: "", deckId: "", state: "", rows: null, picked: new Set() });
-  const decks = state.decks ?? (state.decks = await srs.decks({ tz }));
+  const decks = state.decks ?? (await loadDecks());
   b.rows = await srs.browse({ text: b.text, deckId: b.deckId || undefined, state: b.state || undefined, limit: 200 });
   const refresh = () => render();
   const act = (fn) => async () => { if (!b.picked.size) return; await call(fn([...b.picked])); b.picked.clear(); refresh(); };
@@ -369,7 +381,7 @@ async function viewStats() {
 // ---- import and export -------------------------------------------------------------------------
 
 async function viewFiles() {
-  const decks = state.decks ?? (state.decks = await srs.decks({ tz }));
+  const decks = state.decks ?? (await loadDecks());
   const picks = new Set();
   const out = $("p", { className: "muted" });
   return $("div", {},
@@ -401,7 +413,7 @@ async function viewFiles() {
 
 async function viewSettings() {
   const s = await srs.settings();
-  const decks = state.decks ?? (state.decks = await srs.decks({ tz }));
+  const decks = state.decks ?? (await loadDecks());
   const set = (key) => async (e) => { await call(srs.setSetting({ key, value: e.target.type === "checkbox" ? e.target.checked : e.target.value })); render(); };
   const langs = [...new Set(decks.map((d) => d.language).filter(Boolean))];
   const lang = $("select", {}, ...langs.map((l) => $("option", { value: l }, l)));
@@ -465,6 +477,21 @@ document.addEventListener("keydown", (e) => {
 });
 
 
-alst.on("refresh", () => { if (state.view === "decks") render(); });
+const refreshDecks = () => { state.decks = null; if (state.view === "decks") render(); };
+alst.on("refresh", refreshDecks);
+alst.on("language", (id) => {
+  if (id === state.language) return;
+  state.language = id;
+  state.browse = state.decks = null;
+  const of = state.session?.deck.language;
+  if (state.view === "review" && of && of !== id) go("decks");
+  else if (state.view !== "review") render();
+});
+// The app keeps this screen loaded when the learner goes elsewhere: a session waits, silently, and the counts are new on return.
+alst.on("visible", (yes) => {
+  state.hidden = !yes;
+  if (yes) refreshDecks();
+  else audio.stop();
+});
 
 render().catch((e) => { app.textContent = e.message; });
