@@ -225,7 +225,9 @@ const audio = createReviewAudio({
   onChange: showSpeaker,
 });
 showSpeaker({ muted: false, countdown: 0 });
-const mutedLoaded = alst.storage.local.get(MUTED_KEY).then((m) => audio.setMuted(m === true), () => {});
+// "quiet": muted by the app's Quiet switch, which takes back only its own mute. A press on the speaker is the learner's.
+const loadMuted = () => alst.storage.local.get(MUTED_KEY).then((m) => audio.setMuted(m === true || m === "quiet"), () => {});
+let mutedLoaded = loadMuted();
 window.addEventListener("pagehide", () => audio.stop());
 
 /** The card's own play button: muted means silent, so say why nothing is heard. */
@@ -479,6 +481,19 @@ document.addEventListener("keydown", (e) => {
 
 const refreshDecks = () => { state.decks = null; if (state.view === "decks") render(); };
 alst.on("refresh", refreshDecks);
+// Home asks for the reviews themselves (`review`) or for the words without a meaning (`meanings`). A session that waits goes on.
+alst.on("open", async (p) => {
+  if (!p || (p.view === "review" && state.session && !state.session.done)) return;
+  if (p.view === "meanings") return go("decks"); // they are asked for above the decks
+  if (p.view !== "review") return;
+  try {
+    const due = (await loadDecks()).filter((d) => d.new + d.learning + d.review > 0);
+    // A deck's counts include the decks under it, so the outermost one has them all. With several, the learner chooses.
+    const outer = due.filter((d) => !due.some((x) => d.name.startsWith(`${x.name}::`)));
+    if (outer.length === 1) await startReview(outer[0]);
+    else go("decks");
+  } catch (e) { state.error = e.message; render(); }
+});
 alst.on("language", (id) => {
   if (id === state.language) return;
   state.language = id;
@@ -490,7 +505,10 @@ alst.on("language", (id) => {
 // The app keeps this screen loaded when the learner goes elsewhere: a session waits, silently, and the counts are new on return.
 alst.on("visible", (yes) => {
   state.hidden = !yes;
-  if (yes) refreshDecks();
+  if (yes) {
+    mutedLoaded = loadMuted();
+    refreshDecks();
+  }
   else audio.stop();
 });
 

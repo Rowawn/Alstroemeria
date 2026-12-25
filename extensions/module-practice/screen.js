@@ -462,11 +462,12 @@ alst.on("open", guard(async (p) => {
   if (p.workId) {
     if (!state.works.some((w) => w.id === p.workId)) state.works.push({ id: p.workId, language: p.language, title: "This work", timedParts: 1 });
     await openWork(p.workId, p.partId);
-    // The reader's cue and the stored one can differ by rounding: take the nearest start within a second.
+    // The reader's cue and the stored one can differ by rounding: take the nearest start within a second, else the cue there.
     const want = Number(p.cue?.start);
     if (Number.isFinite(want)) {
       let best = -1, gap = 1000;
       cues().forEach((c, i) => { const d = Math.abs(c.start - want); if (d < gap) { gap = d; best = i; } });
+      if (best < 0) best = cues().findLastIndex((c) => c.start <= want);
       if (best >= 0) state.cueIx = best;
     }
   }
