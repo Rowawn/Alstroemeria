@@ -6,6 +6,7 @@ use alst_core::Store;
 use rusqlite::params;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 pub const MIN_WORDS: usize = 4;
 pub const MAX_WORDS: usize = 30;
@@ -73,7 +74,8 @@ pub fn split_sentences(text: &str) -> Vec<(usize, usize)> {
     let mut out = vec![];
     let mut start = 0usize;
     let push = |out: &mut Vec<(usize, usize)>, a: usize, b: usize| {
-        let seg: Vec<&(usize, char)> = chars.iter().filter(|(p, _)| *p >= a && *p < b).collect();
+        let at = |x: usize| chars.partition_point(|(p, _)| *p < x);
+        let seg = &chars[at(a)..at(b)];
         let first = seg.iter().find(|(_, c)| !c.is_whitespace());
         let last = seg.iter().rev().find(|(_, c)| !c.is_whitespace());
         if let (Some((fa, _)), Some((la, lc))) = (first, last) {
@@ -217,8 +219,9 @@ pub fn refresh(store: &mut Store, concept_ids: &[String], seg: &dyn Segmenter) -
             stmt.query_map([lang], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?
         };
         for (part, work, text) in parts {
+            let units: Vec<u16> = text.encode_utf16().collect();
             for (a, b) in split_sentences(&text) {
-                let sentence = utf16_slice(&text, a, b);
+                let sentence = String::from_utf16_lossy(&units[a..b]);
                 let toks = seg.tokens(&sentence);
                 if !(MIN_WORDS..=MAX_WORDS).contains(&toks.len()) {
                     continue;
@@ -386,7 +389,7 @@ pub fn mark_shown(store: &Store, concept_id: &str, part_id: &str, start: i64, at
 }
 
 /// Refresh the pools of every concept that has a card in `language`, unless nothing changed since last time
-/// (same parts and same cards). Returns the number of pool rows written, or `None` when it was up to date.
+/// (same parts, cards and forms). Returns the number of pool rows written, or `None` when it was up to date.
 pub fn refresh_language(store: &mut Store, language: &str, seg: &dyn Segmenter) -> Result<Option<usize>> {
     let ids: Vec<String> = {
         let mut stmt = store.read_conn().prepare(
@@ -401,7 +404,11 @@ pub fn refresh_language(store: &mut Store, language: &str, seg: &dyn Segmenter) 
         [language],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let sig = format!("{parts}:{newest}:{}", ids.len());
+    let mut keys: Vec<_> = concept_keys(store, &ids)?.into_iter().map(|(c, mut k)| { k.sort(); (c, k) }).collect();
+    keys.sort();
+    let mut hash = std::hash::DefaultHasher::new();
+    keys.hash(&mut hash);
+    let sig = format!("{parts}:{newest}:{:x}", hash.finish());
     let key = format!("srs.pool.{language}");
     let last: Option<String> = store.read_conn().query_row("SELECT value FROM local_settings WHERE key = ?1", [&key], |r| r.get(0)).ok();
     if last.as_deref() == Some(sig.as_str()) {
