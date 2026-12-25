@@ -27,7 +27,7 @@ pub fn list_extensions(state: State<AppState>) -> Res<ExtensionList> {
     host::list(&reg, &store).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resolve_extensions(state: State<AppState>, language: String) -> Res<ResolvedView> {
     let reg = state.registry()?;
     let store = state.store()?;

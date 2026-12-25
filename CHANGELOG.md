@@ -6,6 +6,9 @@ their own versions.
 
 ## [Unreleased]
 
+### Fixed
+- Clicking a word no longer pauses for about half a second with large dictionaries installed, and never freezes the window.
+
 ## [0.2.0] - 2026-11-07
 
 ### Added

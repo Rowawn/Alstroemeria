@@ -344,6 +344,17 @@ pub fn set_enabled(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+// `reading <> ''` repeats the condition of the partial index on `reading`. Without it SQLite can't use that index and
+// walks every entry of every enabled dictionary (half a second for two large ones).
+const LOOKUP_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary
+     FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
+     WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading = ?3))
+     ORDER BY d.id, e.score DESC, e.id LIMIT ?4";
+const FORM_SQL: &str = "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary, e.rules
+     FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
+     WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR (e.reading <> '' AND e.reading IN (?2, ?3, ?4)))
+     ORDER BY d.id, e.score DESC, e.id LIMIT 60";
+
 /// Exact headword (case-insensitive) or reading matches in the enabled dictionaries of `language`,
 /// in dictionary order, then by score.
 pub fn lookup(conn: &Connection, language: &str, query: &str, limit: usize) -> Result<Vec<LookupResult>> {
@@ -351,12 +362,7 @@ pub fn lookup(conn: &Connection, language: &str, query: &str, limit: usize) -> R
     if q.is_empty() {
         return Ok(vec![]);
     }
-    let mut stmt = conn.prepare(
-        "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary
-         FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
-         WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR e.reading = ?3)
-         ORDER BY d.id, e.score DESC, e.id LIMIT ?4",
-    )?;
+    let mut stmt = conn.prepare_cached(LOOKUP_SQL)?;
     let rows = stmt.query_map(params![language, q.to_lowercase(), q, limit as i64], |r| {
         let glossary: String = r.get(6)?;
         Ok(LookupResult {
@@ -439,12 +445,7 @@ struct Row {
 }
 
 fn query_form(conn: &Connection, language: &str, form: &str) -> Result<Vec<Row>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT d.id, d.title, e.term, e.reading, e.tags, e.score, e.glossary, e.rules
-         FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
-         WHERE d.enabled = 1 AND d.language = ?1 AND (e.term_lc = ?2 OR e.reading = ?2 OR e.reading = ?3 OR e.reading = ?4)
-         ORDER BY d.id, e.score DESC, e.id LIMIT 60",
-    )?;
+    let mut stmt = conn.prepare_cached(FORM_SQL)?;
     let lc = form.to_lowercase();
     let rows = stmt.query_map(params![language, lc, kana_shift(form, true), kana_shift(form, false)], |r| {
         let glossary: String = r.get(6)?;
@@ -767,6 +768,20 @@ mod tests {
         assert!(!list(&conn).unwrap()[0].rules_imported);
         assert!(scan(&conn, "食べた").iter().all(|x| x.matched != "食べた"));
         assert_eq!(scan(&conn, "食べる")[0].lemma, "食べる", "undeflected forms still match");
+    }
+
+    #[test]
+    fn lookups_never_walk_a_whole_dictionary() {
+        let conn = ja_conn();
+        for sql in [LOOKUP_SQL, FORM_SQL] {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let args: Vec<&str> = (0..stmt.parameter_count()).map(|_| "1").collect();
+            let plan: Vec<String> =
+                stmt.query_map(rusqlite::params_from_iter(args), |r| r.get(3)).unwrap().collect::<std::result::Result<_, _>>().unwrap();
+            let plan = plan.join("\n");
+            assert!(!plan.contains("local_dict_entries_dict") && !plan.contains("SCAN e"), "{plan}");
+            assert!(plan.contains("local_dict_entries_term") && plan.contains("local_dict_entries_reading"), "{plan}");
+        }
     }
 
     #[test]

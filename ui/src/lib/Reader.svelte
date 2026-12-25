@@ -164,10 +164,15 @@
     if (player) player.playbackRate = rate;
   });
 
+  let loadGen = 0;
   async function load() {
+    const gen = ++loadGen;
     try {
-      view = await api.partView(partId);
+      const v = await api.partView(partId);
+      if (gen !== loadGen) return; // a newer reload is on its way
+      view = v;
     } catch (e) {
+      if (gen !== loadGen) return;
       const id = needsLangData(e);
       if (id) {
         langdataId = id;

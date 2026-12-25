@@ -22,7 +22,7 @@
   let tv = $state<TermView | null>(null);
   let scan = $state<ScanResult[]>([]);
   let sections = $state<LookupSection[]>([]);
-  let sectionGen = 0;
+  let openGen = 0;
   let status = $state(0);
   let translation = $state("");
   let notes = $state("");
@@ -35,21 +35,22 @@
   $effect(() => {
     const t = text;
     const first = loaded === "";
+    const gen = ++openGen;
     api
       .openTerm(language.id, t, first)
       .then((v) => {
+        if (gen !== openGen) return; // the selection changed again before this answer came
         tv = v;
         status = v.term?.status ?? 0;
         translation = v.term?.translation ?? "";
         notes = v.term?.notes ?? "";
         parents = v.term?.parents.map((p) => p.text) ?? [];
         error = "";
-        const gen = ++sectionGen;
         lookupSections?.(v)
-          .then((s) => gen === sectionGen && (sections = s))
-          .catch(() => (sections = []));
+          .then((s) => gen === openGen && (sections = s))
+          .catch(() => gen === openGen && (sections = []));
       })
-      .catch((e) => (error = String(e)));
+      .catch((e) => gen === openGen && (error = String(e)));
     loaded = t;
   });
 
@@ -59,10 +60,12 @@
       scan = [];
       return;
     }
+    let stale = false;
     api
       .lookupScan(language.id, s)
-      .then((r) => (scan = r))
-      .catch(() => (scan = []));
+      .then((r) => !stale && (scan = r))
+      .catch(() => !stale && (scan = []));
+    return () => (stale = true);
   });
 
   async function save(patchStatus?: number) {

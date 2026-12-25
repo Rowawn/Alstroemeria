@@ -29,7 +29,7 @@ pub(crate) struct AppState {
     db_path: PathBuf,
     /// App data folder (`ALST_DATA_DIR` overrides it, for tests and the self-test).
     data_dir: PathBuf,
-    /// Installed and bundled extensions. Lock order: `registry` before `store`.
+    /// Installed and bundled extensions. Lock order: `registry`, `store`, then `languages`/`deinflectors`.
     registry: RwLock<alst_ext::Registry>,
     ext_root: PathBuf,
     /// Content-addressed media files (SPEC §8).
@@ -235,6 +235,9 @@ async fn import_url(state: State<'_, AppState>, language: String, url: String) -
 }
 
 // ---- reader ---------------------------------------------------------------------------------
+//
+// `command(async)`: a plain command runs on the main thread, where a slow query, or waiting for the store while sync or
+// an import holds it, freezes the window. These run on the async runtime's threads instead.
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -301,7 +304,7 @@ fn view_for(store: &Store, lang: &LanguageDef, part_id: &str, text: &str) -> Res
     Ok((build_units(&sentences, &matcher, &map), flatten(&sentences)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_part_view(state: State<AppState>, part_id: String) -> Res<PartView> {
     let store = state.store()?;
     let part = store.get_part(&part_id).map_err(err)?;
@@ -344,7 +347,7 @@ struct TermView {
 
 /// Open the editor for a word or selection: the stored term (if any) and dictionary results.
 /// Logs a `term.lookup` event when `log_lookup` (the first open, not when the selection is adjusted).
-#[tauri::command]
+#[tauri::command(async)]
 fn open_term(app: tauri::AppHandle, state: State<AppState>, language: String, text: String, log_lookup: bool) -> Res<TermView> {
     let lang = state.lang(&language)?;
     let info = lang.term_info(&text).ok_or("no word in selection")?;
@@ -362,7 +365,7 @@ fn open_term(app: tauri::AppHandle, state: State<AppState>, language: String, te
     Ok(TermView { key, text: info.display, seen_as, word_count, term, dict })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_term(
     app: tauri::AppHandle,
     state: State<AppState>,
@@ -398,7 +401,7 @@ fn save_term(
 }
 
 /// Mark a part as read; optionally set its still-unknown words to "well known" (99).
-#[tauri::command]
+#[tauri::command(async)]
 fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, mark_known: bool, duration_ms: i64) -> Res<usize> {
     let mut store = state.store()?;
     let part = store.get_part(&part_id).map_err(err)?;
@@ -456,12 +459,12 @@ async fn import_dictionary(state: State<'_, AppState>, request: Request<'_>) -> 
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_dictionaries(state: State<AppState>) -> Res<Vec<DictInfo>> {
     alst_dict::list(state.store()?.local_conn()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_dictionary(state: State<AppState>, id: i64) -> Res<()> {
     let mut store = state.store()?;
     if let Some(source) = alst_dict::source_of(store.local_conn(), id).map_err(err)? {
@@ -470,24 +473,26 @@ fn delete_dictionary(state: State<AppState>, id: i64) -> Res<()> {
     alst_dict::delete(store.local_conn(), id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_dictionary_enabled(state: State<AppState>, id: i64, enabled: bool) -> Res<()> {
     alst_dict::set_enabled(state.store()?.local_conn(), id, enabled).map_err(err)
 }
 
 /// Dictionary entries for the start of `text` with conjugation handling (SPEC §16.6).
-#[tauri::command]
+#[tauri::command(async)]
 fn lookup_scan(state: State<AppState>, language: String, text: String, max_len: Option<usize>) -> Res<Vec<alst_dict::ScanResult>> {
+    // Store first: `ext::reload` takes `deinflectors` while it holds the store.
+    let store = state.store()?;
     let rules = state.deinflectors.read().map_err(err)?;
-    alst_dict::lookup_scan(state.store()?.local_conn(), &language, rules.get(&language), &text, max_len.unwrap_or(20).min(60)).map_err(err)
+    alst_dict::lookup_scan(store.local_conn(), &language, rules.get(&language), &text, max_len.unwrap_or(20).min(60)).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn dict_meta(state: State<AppState>, language: String, term: String, reading: Option<String>, mode: String) -> Res<Vec<alst_dict::MetaResult>> {
     alst_dict::meta(state.store()?.local_conn(), &language, &term, reading.as_deref(), &mode).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn lookup_dict(state: State<AppState>, language: String, query: String) -> Res<Vec<LookupResult>> {
     alst_dict::lookup(state.store()?.local_conn(), &language, &query, 30).map_err(err)
 }
