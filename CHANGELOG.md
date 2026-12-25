@@ -16,7 +16,7 @@ their own versions.
   progress, and sorting. Books and other works in parts list their parts and mark where you are. All ways to add something are behind one Add button.
 - The reader's header is one slim strip: back, title and chapter, "3 of 24" with arrows (press it for all parts), and a menu for the rest. On a phone the
   player is much smaller and each sentence has the whole width, so several lines of text stay in sight beside an open word.
-- On phones, buttons and checkboxes everywhere are large enough to press.
+- On phones, buttons and checkboxes everywhere are large enough to press, and a review card fits with its answer buttons.
 - Quiet, on Home: a plan without listening or speaking, and Review without sound on this device.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.

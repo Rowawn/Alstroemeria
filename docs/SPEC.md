@@ -101,7 +101,8 @@ look does not touch their logic. `--frame-top/left/bottom` say how much of the w
 | `--sp-1`…`--sp-6`, `--t-xs`…`--t-xl`, `--r-ctl`, `--r-box`, `--ctl-h`, `--ui`, `--read` | spacing, type sizes, corners, height of a control, fonts |
 
 **Small windows.** Every screen works from 320 px wide without sideways scrolling. At 760 px or narrower, what can be pressed is 44 px high (`--ctl-h`; a checkbox with
-its label; small-looking buttons have a larger invisible area). Only the status buttons are narrower than that, as seven share a row.
+its label; small-looking buttons have a larger invisible area). Only the status buttons are narrower than that, as seven share a row. While a card is asked
+on a phone, Review shows no tabs, so that the answer buttons fit.
 
 ### 3.2 Home and today's plan (M12)
 

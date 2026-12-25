@@ -63,6 +63,12 @@ button.danger, button.danger:hover:not(:disabled) { background: var(--danger, #b
   label.inline { min-height: 44px; margin: 0; }
   td input[type=checkbox] { width: 24px; }
 }
+/* On a phone a card has the room of the tabs: "← Decks" leads back to them. The speaker stays, at the end of that line. */
+@media (max-width: 520px) {
+  nav.review { position: absolute; top: 8px; right: 8px; margin: 0; }
+  nav.review > button { display: none; }
+  .row.session .grow { flex-basis: calc(100% - 160px); padding-right: 60px; min-height: 44px; display: flex; align-items: center; }
+}
 @media (max-width: 360px) {
   td, th { padding: 8px 3px; }
   td.acts button { padding: 4px 6px; margin-left: 0; }

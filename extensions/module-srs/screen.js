@@ -29,7 +29,7 @@ function fmtIn(ms) {
 
 function nav() {
   const tabs = [["decks", "Decks"], ["browse", "Browse"], ["stats", "Stats"], ["files", "Import / export"], ["settings", "Settings"]];
-  return $("nav", {}, ...tabs.map(([id, title]) => $("button", { className: state.view === id || (id === "decks" && state.view === "review") ? "on" : "", on: { click: () => go(id) } }, title)), $("span", { className: "speaker-slot" }, speaker));
+  return $("nav", { className: state.view }, ...tabs.map(([id, title]) => $("button", { className: state.view === id || (id === "decks" && state.view === "review") ? "on" : "", on: { click: () => go(id) } }, title)), $("span", { className: "speaker-slot" }, speaker));
 }
 
 function go(view) {
@@ -257,7 +257,7 @@ function viewReview() {
   frame.addEventListener("load", () => window.focus());
   cardFrame = frame;
   // On the answer side the sound plays when it is there (Anki's autoplay).
-  const bar = $("div", { className: "row" }, back, $("span", { className: "grow muted" }, `${c.rendered.deck} · ${c.state.queue}`),
+  const bar = $("div", { className: "row session" }, back, $("span", { className: "grow muted" }, `${c.rendered.deck} · ${c.state.queue}`),
     $("button", { on: { click: undo }, disabled: !s.last, title: "Undo (U)" }, "Undo"),
     $("button", { on: { click: editCard }, disabled: !c.rendered.noteId, title: "Edit note (E)" }, "Edit"),
     $("button", { on: { click: toggleSuspend }, title: "Suspend (S)" }, c.suspended ? "Unsuspend" : "Suspend"));
