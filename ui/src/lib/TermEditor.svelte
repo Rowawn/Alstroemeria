@@ -4,20 +4,20 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, tick as rendered, untrack } from "svelte";
   import { toast } from "./notify.svelte";
-  import { api, lookupHref, STATUSES, statusLabel, type DictResult, type Language, type ScanResult, type Term, type TermView } from "./api";
+  import { api, lookupHref, statusLabel, type Language, type ScanResult, type Term, type TermView } from "./api";
   import type { LookupSection } from "./ext/types";
-  import DictEntry from "./DictEntry.svelte";
+  import Icon from "./Icon.svelte";
   import PitchGraph from "./PitchGraph.svelte";
+  import Senses from "./Senses.svelte";
   import { sync } from "./sync.svelte";
   import * as drafts from "./term-draft";
   import { sameTerm, withSense } from "./words";
 
-  let { language, text, sentence, scanText = "", passing = false, lookupSections, commands, onCommand, onSaved, onClose, onExtend }: {
+  let { language, text, scanText = "", passing = false, lookupSections, commands, onCommand, onSaved, onClose, onExtend }: {
     language: Language;
     text: string;
-    sentence: string;
     /** Text from the selection's start to the end of its sentence, for conjugation-aware lookup (SPEC §16.6). */
     scanText?: string;
     /** An arrow key is held down: look the word up only if the user stays on it. */
@@ -29,11 +29,13 @@
     onCommand: (c: { id: string; title: string; ext: any }) => unknown;
     onSaved: () => void;
     onClose: () => void;
-    onExtend: (side: "left" | "right") => void;
+    /** Take in the next word on either side. Absent if there is no text around the word. */
+    onExtend?: (side: "left" | "right") => void;
   } = $props();
 
   let tv = $state<TermView | null>(null);
-  let scan = $state<ScanResult[]>([]);
+  /** Null until the answer is there. */
+  let scan = $state<ScanResult[] | null>(null);
   let sections = $state<LookupSection[]>([]);
   let openGen = 0;
   /** The word shown isn't loaded yet: until then the fields still hold the word before it, or nothing. */
@@ -46,6 +48,8 @@
   /** What saves of this word sent that aren't answered yet. */
   let pending: drafts.Edits[] = [];
   let newParent = $state("");
+  let addingParent = $state(false);
+  let notesOpen = $state(false);
   let error = $state("");
   /** Feedback of the last save: shown beside the button until the next edit. */
   let saveState = $state<"" | "saving" | "saved">("");
@@ -65,6 +69,7 @@
         tv = v;
         status = v.term?.status ?? 0;
         draft = drafts.openDraft(v);
+        notesOpen = !!draft.now.notes;
         loading = false;
         error = "";
         saveState = "";
@@ -228,230 +233,367 @@
   function addParent(text = newParent) {
     draft = drafts.addParent(draft, text);
     edited();
-    if (text === newParent) newParent = "";
+    if (text === newParent) [newParent, addingParent] = ["", false];
   }
   function removeParent(text: string) {
     draft = drafts.removeParent(draft, text);
     edited();
   }
-  /** Dictionary forms that could be the parent but aren't one yet. */
-  const suggestions = $derived((tv?.forms ?? []).filter((f) => !parents.some((p) => sameTerm(p, f.term))));
+  const isParent = (term: string) => parents.some((p) => sameTerm(p, term));
+  const toggleParent = (term: string) => (isParent(term) ? removeParent(parents.find((p) => sameTerm(p, term))!) : addParent(term));
+  const forms = $derived(tv?.forms ?? []);
+  /** Parents that aren't among the dictionary forms shown. */
+  const others = $derived(parents.filter((p) => !forms.some((f) => sameTerm(p, f.term))));
+
+  function openNotes() {
+    notesOpen = true;
+    void rendered().then(() => (notesField?.focus(), notesField?.scrollIntoView({ block: "nearest" })));
+  }
+  const focusNow = (el: HTMLElement) => el.focus();
 
   const useDefinition = (sense: string) => write("translation", withSense(draft.now.translation, sense));
 </script>
 
-<div class="head row">
-  <h3 lang={language.id}>{tv?.text ?? text}</h3>
-  <button onclick={onClose} aria-label="Close">✕</button>
-</div>
-{#if tv?.seenAs}<p class="muted small">seen as <span lang={language.id}>{tv.seenAs}</span></p>{/if}
-{#each tv?.forms ?? [] as f (f.term)}<p class="form" lang={language.formWording}>{f.description}</p>{/each}
-{#if tv && tv.wordCount > 1}<p class="muted">Phrase of {tv.wordCount} words</p>{/if}
-<p class="sentence muted">{sentence}</p>
-<div class="row">
-  <button onclick={() => onExtend("left")} title="Add the previous word">‹ word</button>
-  <button onclick={() => onExtend("right")} title="Add the next word">word ›</button>
-</div>
-
-<div class="statuses">
-  {#each STATUSES as s}
-    <button class:active={status === s} class={`b s${s}`} onclick={() => save(s)} title={statusLabel(s)}>{s}</button>
-  {/each}
-</div>
-<p class="muted small">{statusLabel(status)}</p>
-
-<label>
-  Translation
-  <textarea rows="2" bind:this={field} readonly={loading} bind:value={() => draft.now.translation, (v) => write("translation", v)} onblur={left}></textarea>
-</label>
-<label>
-  Notes
-  <textarea rows="2" bind:this={notesField} readonly={loading} bind:value={() => draft.now.notes, (v) => write("notes", v)} onblur={left}></textarea>
-</label>
-<div>
-  Parents
-  <div class="row chips">
-    {#each parents as p (p)}
-      <span class="chip" class:proposed={p === draft.proposed}><span lang={language.id}>{p}</span> <button class="x" aria-label={`Remove ${p}`} onclick={() => removeParent(p)}>✕</button></span>
-    {/each}
-    {#each suggestions as f (f.term)}
-      <button class="chip suggestion" title={f.description} onclick={() => addParent(f.term)}>＋ <span lang={language.id}>{f.term}</span></button>
-    {/each}
-  </div>
-  {#if draft.proposed}<p class="muted small">Saved with the word when you pick a status.</p>{/if}
-  <div class="row">
-    <input
-      placeholder="Add parent term"
-      bind:value={newParent}
-      oninput={edited}
-      onkeydown={(e) => e.key === "Enter" && (e.preventDefault(), addParent())}
-    />
-    <button onclick={() => addParent()}>Add</button>
-  </div>
-</div>
-<div class="row actions">
-  <button class="primary" disabled={!tv || saveState === "saving"} onclick={() => save()}>Save</button>
-  <span class="saved" role="status">{saveState === "saved" ? "✓ Saved" : saveState === "saving" ? "Saving…" : ""}</span>
-</div>
-{#if error}<p class="error" role="alert">{error}</p>{/if}
-
-{#if commands.length}
-  <div class="row links">
-    {#each commands as c (c.ext.id + c.id)}
-      <button onclick={() => run(c)} title={c.ext.name}>{c.title}</button>
-    {/each}
-  </div>
-{/if}
-
-{#if language.lookupUrls.length}
-  <div class="row links">
-    {#each language.lookupUrls as l (l.name)}
-      <button onclick={() => api.openUrl(lookupHref(l.url, tv?.text ?? text)).catch((e) => (error = String(e)))}>{l.name} ↗</button>
-    {/each}
-  </div>
-{/if}
-
-{#each sections as sec (sec.title)}
-  <div class="dict">
-    <div class="muted small">{sec.title}</div>
-    {#each sec.items as it, k (k)}
-      {#if it.kind === "text"}
-        <div style={it.role ? `color: var(--role-${it.role})` : ""}>{it.text}</div>
-      {:else if it.kind === "kv"}
-        <div><span class="muted">{it.label}</span> {it.text}</div>
-      {:else if it.kind === "pitch"}
-        <PitchGraph reading={it.reading} downstep={it.downstep} />
-      {:else if it.kind === "link"}
-        <button class="linkbtn" onclick={() => api.openUrl(it.url).catch((e) => (error = String(e)))}>{it.label} ↗</button>
-      {/if}
-    {/each}
-  </div>
-{/each}
-
-{#if scan.length}
-  <div class="dict">
-    {#each scan as r, i (i)}
-      <div class="entry">
-        <div class="muted small" lang={language.id}>
-          {r.matched}{#if r.reasons.length} ← {r.lemma} ({r.reasons.join(", ")}){/if}
+<!-- Three columns side by side in the docked window; one below the other on a phone (SPEC §8.5). -->
+<div class="cols">
+  <div class="col word">
+    <div class="head">
+      <h3 lang={language.id}>{tv?.text ?? text}</h3>
+      <span class="tools">
+        {#if onExtend}
+          <button class="quiet ib" onclick={() => onExtend("left")} title="Add the previous word" aria-label="Add the previous word">‹＋</button>
+          <button class="quiet ib" onclick={() => onExtend("right")} title="Add the next word" aria-label="Add the next word">＋›</button>
+        {/if}
+        <button class="quiet ib" onclick={onClose} title="Close (Esc)" aria-label="Close"><Icon name="close" /></button>
+      </span>
+    </div>
+    <!-- Nothing until the word is loaded, then all of it: what is on screen never moves. -->
+    {#if tv}
+      <div class="about">
+        {#if tv.seenAs}<p class="muted">seen as <span lang={language.id}>{tv.seenAs}</span></p>{/if}
+        {#if tv.wordCount > 1}<p class="muted">Phrase of {tv.wordCount} words</p>{/if}
+        {#if forms.length === 1}
+          <p>
+            {#if !tv.headword}Dictionary form <i lang={language.id}>{forms[0].term}</i><br />{/if}
+            <span class="muted" lang={language.formWording}>{forms[0].description}</span>
+          </p>
+        {:else if forms.length}
+          <p>Could be a form of {forms.length} words. Choose the parent:</p>
+          <div class="choice">
+            {#each forms as f (f.term)}
+              <button aria-pressed={isParent(f.term)} onclick={() => toggleParent(f.term)}>
+                <b lang={language.id}>{f.term}</b> <span class="muted" lang={language.formWording}>{f.description}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <div class="row chips">
+          <span class="muted">{forms.length > 1 && !others.length ? "Other parent" : others.length > 1 ? "Parents" : "Parent"}</span>
+          {#if forms.length === 1}
+            {@const on = isParent(forms[0].term)}
+            <button class="chip" class:proposed={!!draft.proposed} aria-pressed={on} title={on ? "Take this parent away" : "Make this the parent"} onclick={() => toggleParent(forms[0].term)}>
+              <span lang={language.id}>{forms[0].term}</span> <Icon name={on ? "check" : "plus"} />
+            </button>
+          {/if}
+          {#each others as p (p)}
+            <button class="chip" class:proposed={p === draft.proposed} aria-pressed="true" title="Take this parent away" aria-label={`Remove ${p}`} onclick={() => removeParent(p)}>
+              <span lang={language.id}>{p}</span> <Icon name="close" />
+            </button>
+          {/each}
+          {#if addingParent}
+            <input
+              class="grow"
+              placeholder="Parent, then Enter"
+              aria-label="Add a parent"
+              lang={language.id}
+              {@attach focusNow}
+              bind:value={newParent}
+              oninput={edited}
+              onkeydown={(e) => e.key === "Enter" && (e.preventDefault(), addParent())}
+              onblur={() => !newParent.trim() && (addingParent = false)}
+            />
+          {:else}
+            <button class="quiet ib" title="Add a parent" aria-label="Add a parent" onclick={() => (addingParent = true)}><Icon name="plus" /></button>
+          {/if}
         </div>
-        {#each r.entries as e, j (j)}
-          <DictEntry entry={e} language={language.id} onUse={useDefinition} />
+        {#if draft.proposed}<p class="muted note">Saved when you pick a status.</p>{/if}
+      </div>
+    {/if}
+    {#if sections.length}
+      <div class="sections">
+        {#each sections as sec (sec.title)}
+          <div class="muted">{sec.title}</div>
+          {#each sec.items as it, k (k)}
+            {#if it.kind === "text"}
+              <div style={it.role ? `color: var(--role-${it.role})` : ""}>{it.text}</div>
+            {:else if it.kind === "kv"}
+              <div><span class="muted">{it.label}</span> {it.text}</div>
+            {:else if it.kind === "pitch"}
+              <PitchGraph reading={it.reading} downstep={it.downstep} />
+            {:else if it.kind === "link"}
+              <button onclick={() => api.openUrl(it.url).catch((e) => (error = String(e)))}>{it.label} ↗</button>
+            {/if}
+          {/each}
         {/each}
       </div>
-    {/each}
+    {/if}
   </div>
-{:else if tv && (tv.entries.length || tv.forms.length)}
-  <div class="dict">
-    {#if tv.headword}{@render own(tv.entries)}{/if}
-    {#each tv.forms as f (f.term)}
-      {#if tv.headword || tv.forms.length > 1}<div class="muted small" lang={language.formWording}>{f.description}</div>{/if}
-      {@render own(f.entries)}
-      {#if !f.entries.length}<p class="muted small">No definition of <span lang={language.id}>{f.term}</span> in your dictionaries.</p>{/if}
-    {/each}
-    {#if !tv.headword}{@render own(tv.entries)}{/if}
-  </div>
-{/if}
 
-{#snippet own(entries: DictResult[])}
-  {#each entries as r, i (i)}
-    <div class="entry"><DictEntry entry={r} language={language.id} onUse={useDefinition} /></div>
-  {/each}
-{/snippet}
+  <div class="col mine">
+    <div class="statuses" role="group" aria-label="Status">
+      {#each [1, 2, 3, 4, 5] as s (s)}
+        <button class={`s${s}`} aria-pressed={status === s} onclick={() => save(s)} title={statusLabel(s)}>{s}</button>
+      {/each}
+      <button class="wide" aria-pressed={status === 99} onclick={() => save(99)} title="Mark as known (K)">Known</button>
+      <button class="wide" aria-pressed={status === 98} onclick={() => save(98)} title="Ignore this word (X)">Ignore</button>
+    </div>
+    <label>
+      Translation
+      <textarea rows="2" placeholder="Type, or press ＋ on a sense" bind:this={field} readonly={loading} bind:value={() => draft.now.translation, (v) => write("translation", v)} onblur={left}
+      ></textarea>
+    </label>
+    <div class="row actions">
+      <button class="primary" disabled={(!tv && !!error) || saveState === "saving"} onclick={() => save()}>Save</button>
+      {#each commands as c (c.ext.id + c.id)}
+        <button onclick={() => run(c)} title={c.ext.name}>{c.title}</button>
+      {/each}
+      <span class="saved" role="status">{saveState === "saved" ? "✓ Saved" : saveState === "saving" ? "Saving…" : ""}</span>
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+    </div>
+    {#if tv}
+      <div class="more">
+        {#if notesOpen}
+          <label>
+            Notes
+            <textarea rows="2" bind:this={notesField} readonly={loading} bind:value={() => draft.now.notes, (v) => write("notes", v)} onblur={left}></textarea>
+          </label>
+        {/if}
+        <div class="row">
+          {#if !notesOpen}<button class="quiet" onclick={openNotes}>Notes</button>{/if}
+          {#if status !== 0}<button class="quiet" onclick={() => save(0)}>Mark as new</button>{/if}
+          {#each language.lookupUrls as l (l.name)}
+            <button class="quiet" onclick={() => api.openUrl(lookupHref(l.url, tv?.text ?? text)).catch((e) => (error = String(e)))}>{l.name} ↗</button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+  </div>
+
+  <div class="col senses">
+    {#if tv && scan}<Senses {tv} {scan} {language} onUse={useDefinition} />{/if}
+  </div>
+</div>
 
 <style>
-  .head {
-    justify-content: space-between;
+  .cols {
+    display: grid;
+    grid-template-columns: 0.8fr 1.1fr 1.3fr;
+    gap: var(--sp-5);
+    height: 100%;
+    max-width: 1160px;
+    margin: 0 auto;
+    font-size: var(--t-s);
   }
-  h3 {
+  /* Each column scrolls by itself, so Save stays while the senses move. */
+  .col {
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    /* Room for focus rings, which scrolling would cut off. */
+    padding: var(--sp-4) var(--sp-1);
+  }
+  p {
     margin: 0;
   }
-  .sentence {
-    font-size: 0.85rem;
-    margin: 0.4rem 0;
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
   }
-  .small {
-    font-size: 0.8rem;
-    margin: 0.2rem 0 0.6rem;
+  /* A long word goes above its buttons rather than breaking beside them. */
+  .tools {
+    display: flex;
+    margin-left: auto;
   }
-  label {
-    display: block;
-    margin-bottom: 0.5rem;
+  h3 {
+    max-width: 100%;
+    margin: 0;
+    font: 650 var(--t-xl) / 1.3 var(--read);
+    overflow-wrap: break-word;
   }
-  textarea {
-    width: 100%;
-    display: block;
+  h3:is(:lang(ja), :lang(ko), :lang(zh)) {
+    font-family: var(--ui);
+  }
+  .ib {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 var(--sp-1);
+    white-space: nowrap;
+    color: var(--muted);
+  }
+  .about,
+  .sections {
+    margin-top: var(--sp-2);
+  }
+  .about > * + * {
+    margin-top: var(--sp-2);
+  }
+  .chips {
+    gap: var(--sp-1) var(--sp-2);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 32px;
+    padding: 0 var(--sp-3);
+    border-radius: 16px;
+    overflow-wrap: anywhere;
+  }
+  .chip :global(svg) {
+    width: 14px;
+    height: 14px;
+  }
+  .chip[aria-pressed="false"],
+  .chip.proposed {
+    border-style: dashed;
+  }
+  .chips input {
+    min-width: 8rem;
+    min-height: 32px;
+  }
+  .about .note {
+    margin-top: var(--sp-1);
+    font-size: var(--t-xs);
+  }
+  .choice {
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .choice button {
+    padding: var(--sp-1) var(--sp-3);
+    text-align: left;
   }
   .statuses {
     display: flex;
-    gap: 0.3rem;
-    margin-top: 0.6rem;
-    flex-wrap: wrap;
+    gap: var(--sp-1);
   }
-  .b {
-    min-width: 2.2rem;
+  .statuses button {
+    flex: 1 1 32px;
+    min-width: 0;
+    padding: 0;
   }
-  .b.active {
+  .statuses .wide {
+    flex-basis: 56px;
+  }
+  .statuses button[aria-pressed="true"] {
     outline: 2px solid var(--accent);
-    font-weight: bold;
+    outline-offset: 1px;
+    font-weight: 700;
   }
-  .s0 {
-    background: var(--s0);
-  }
-  .s1 {
+  .statuses .s1 {
     background: var(--s1);
   }
-  .s2 {
+  .statuses .s2 {
     background: var(--s2);
   }
-  .s3 {
+  .statuses .s3 {
     background: var(--s3);
   }
-  .s4 {
+  .statuses .s4 {
     background: var(--s4);
   }
-  .s5 {
+  .statuses .s5 {
     background: var(--s5);
   }
-  .chips {
-    margin: 0.3rem 0;
+  .mine > * + * {
+    margin-top: var(--sp-3);
   }
-  .chip {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 0 0.5rem;
+  label {
+    display: block;
+    color: var(--muted);
   }
-  .chip.proposed,
-  .chip.suggestion {
-    border-style: dashed;
-  }
-  .form {
-    margin: 0.1rem 0;
-    font-size: 0.9rem;
-  }
-  .x {
-    border: none;
-    padding: 0 0.3rem;
-    background: transparent;
+  textarea {
+    display: block;
+    width: 100%;
+    color: var(--fg);
+    resize: vertical;
   }
   .saved {
-    color: var(--role-info);
-    font-size: 0.9rem;
+    color: var(--ok);
   }
-  .actions,
-  .links {
-    margin: 0.6rem 0;
+  .actions .error {
+    flex-basis: 100%;
   }
-  .dict {
-    border-top: 1px solid var(--border);
-    margin-top: 0.6rem;
-    padding-top: 0.4rem;
+  .more button {
+    padding: 0 var(--sp-2);
+    color: var(--muted);
   }
-  .entry {
-    margin-bottom: 0.7rem;
+  .more .row {
+    gap: 0;
+    margin-left: calc(-1 * var(--sp-2));
   }
-  .linkbtn {
-    margin: 0.2rem 0.3rem 0.2rem 0;
+  @media (max-width: 1000px) {
+    .cols {
+      grid-template-columns: 0.9fr 1.2fr 1.2fr;
+      gap: var(--sp-4);
+    }
+    h3 {
+      font-size: var(--t-l);
+    }
+  }
+  /* A sheet: one column that scrolls as a whole, with what is needed most first. */
+  @media (max-width: 760px) {
+    .cols {
+      display: flex;
+      flex-direction: column;
+      gap: var(--sp-3);
+      height: auto;
+      padding: var(--sp-3) var(--sp-4);
+    }
+    .col {
+      display: contents;
+    }
+    .cols > .col > :global(*) {
+      margin: 0;
+    }
+    .head {
+      align-items: center;
+    }
+    h3 {
+      font-size: var(--t-xl);
+    }
+    /* The parent beside the form if there is room. */
+    .about {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--sp-1) var(--sp-3);
+    }
+    .about > :global(*) {
+      margin: 0;
+      flex-basis: 100%;
+    }
+    .about > p:has(i) {
+      flex: 1 1 140px;
+    }
+    .about > p:has(i) + .chips {
+      flex: 0 1 auto;
+    }
+    .ib {
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .sections {
+      order: 2;
+    }
+    .more {
+      order: 3;
+    }
   }
 </style>

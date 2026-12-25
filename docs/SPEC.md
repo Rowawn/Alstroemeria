@@ -588,7 +588,7 @@ export function onPanelMessage?(panelId: string, msg: unknown): unknown;
 **Decorators:** the `decorate` hook is only called for extensions with a `contributes.decorators` entry (it may
 return no hints, and then serves as a "the reader's statuses changed" hook; `addon.density` does this).
 
-**Panels:** `contributes.panels: [{ id, title, entry: "panel.html", placement: "sidebar" }]`.
+**Panels:** `contributes.panels: [{ id, title, entry: "panel.html", placement: "sidebar" }]`. Where it goes: §8.5.
 Rendered in `<iframe sandbox="allow-scripts">` from `alstext://`. The panel uses
 `sdk/panel.js` (MIT) to `postMessage` to the host, which relays to the extension's worker
 (`onPanelMessage`) or to permitted `alst.*` calls. On load the panel
@@ -795,6 +795,26 @@ turned off) are provided. Leaving or finishing a part logs `media.listen` (§4.3
   loaded saves that word, with the proposed parent (§7). Moving on discards unsaved typing, as a click on another word does.
 - While an arrow is held, a word is looked up, and `term.lookup` logged, only if the selection rests on it.
 - Extensions cannot register keys; their commands are in the palette (§6.9.7).
+
+### 8.5 The word window (M12)
+
+Docked along the bottom of the window (`aside.editor` in `Reader.svelte`, content in `TermEditor.svelte` and `Senses.svelte`), right of
+a sidebar menu. Three columns that scroll separately: the word, its dictionary form and parent, and lookup sections of extensions (§16.8) |
+status, translation, Save and term actions, notes, web lookups | senses, with the first dictionary open and grammar, etymology and
+the other dictionaries collapsed. At 760 px or narrower it is a sheet of one column.
+
+- **Nothing moves.** Its height (`--word-h`) depends on the window only, not on the word, and the text keeps its width. What
+  a word needs from the core appears at once when loaded, below what is already there; lookup sections come last in their column.
+- **The word stays in sight.** After a click the text scrolls only if the window, menu or player covers the word, and just far enough. While
+  the window is open the page has that much more room at its end; closing keeps the room if the text would jump otherwise. `readable()`
+  says what part of the window shows text; the sentence being played is kept inside it too.
+- **On-screen keyboard.** Where it covers the page instead of shortening it (`on-screen-keyboard.ts`), the sheet sits on top of it and
+  gets lower; the field and the word are brought into view again.
+- **Player.** It stays at the top. A video gets no taller than leaves some lines of text above the window; with a player the sheet is lower.
+- **Extension panels** stand to the right of the text, above the window's place, so a word opens without changing them. Under 900 px a
+  panel takes the word window's place: the one opened last is in front, and closing it shows the other.
+- **Long parts.** The text is `$state.raw`, and the selection is marked on its own elements by an effect, so opening a word costs the same
+  few milliseconds in any part.
 
 ## 9. LAN sync (M6)
 

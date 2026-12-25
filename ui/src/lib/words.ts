@@ -15,3 +15,10 @@ export function withSense(translation: string, sense: string): string {
   if (!t) return s;
   return !s || `; ${t}; `.includes(`; ${s}; `) ? translation : `${t}; ${s}`;
 }
+
+/** Entries by the dictionary they come from, both in the order they came. */
+export function byDictionary<E extends { dictTitle: string }>(entries: E[]): { title: string; entries: E[] }[] {
+  const all = new Map<string, E[]>();
+  for (const e of entries) all.set(e.dictTitle, [...(all.get(e.dictTitle) ?? []), e]);
+  return [...all].map(([title, entries]) => ({ title, entries }));
+}

@@ -63,25 +63,33 @@
   });
 </script>
 
-<div class="head row">
-  <strong>{panel?.title ?? panelId}</strong>
-  <span class="muted">{ext.name}</span>
-  <button onclick={onClose} aria-label="Close panel">✕</button>
+<div class="host">
+  <div class="head row">
+    <strong>{panel?.title ?? panelId}</strong>
+    <span class="muted grow">{ext.name}</span>
+    <button onclick={onClose} aria-label="Close panel">✕</button>
+  </div>
+  {#if panel}
+    <div class="frame"><iframe bind:this={frame} title={panel.title} {src} class:shown onload={() => (shown = true)} sandbox="allow-scripts"></iframe></div>
+  {:else}
+    <p class="error">Panel '{panelId}' not found.</p>
+  {/if}
 </div>
-{#if panel}
-  <div class="frame"><iframe bind:this={frame} title={panel.title} {src} class:shown onload={() => (shown = true)} sandbox="allow-scripts"></iframe></div>
-{:else}
-  <p class="error">Panel '{panelId}' not found.</p>
-{/if}
 
 <style>
+  .host {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
   .head {
-    justify-content: space-between;
-    margin-bottom: 0.4rem;
+    flex-wrap: nowrap;
+    margin-bottom: var(--sp-2);
   }
   .frame {
     display: grid;
-    height: 22rem;
+    flex: 1;
+    min-height: 0;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--panel);

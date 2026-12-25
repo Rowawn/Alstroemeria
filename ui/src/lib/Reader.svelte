@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick as rendered } from "svelte";
+  import { onDestroy, onMount, tick as rendered, untrack } from "svelte";
   import { createSaver, firstBelow } from "./position";
   import { sync, syncApi } from "./sync.svelte";
   import { api, mediaUrl, type Language, type PartView, type ReadingPosition, type TermView, type Unit } from "./api";
@@ -12,6 +12,7 @@
   import { dismiss, toast } from "./notify.svelte";
   import LangData from "./LangData.svelte";
   import { langdata, needsLangData } from "./langdata-state.svelte";
+  import { keyboardCover } from "./on-screen-keyboard";
   import PanelHost from "./PanelHost.svelte";
   import { actionFor, allowed, findWord, focusOf, growTo, nothingFound, repeats, scrollFor, type Dir, type Kind } from "./reader-keys";
   import Shortcuts from "./Shortcuts.svelte";
@@ -31,7 +32,8 @@
   /** Remembers the "mark remaining new words as known" box on this device. */
   const MARK_KNOWN = "alst.reader.markKnown";
 
-  let view = $state<PartView | null>(null);
+  // Raw: thousands of words, always replaced as a whole.
+  let view = $state.raw<PartView | null>(null);
   let error = $state("");
   /** Set while this part waits for language data (SPEC §17.3). */
   let langdataId = $state("");
@@ -48,7 +50,7 @@
   let opened = Date.now();
   // Extensions (SPEC §6.9.6): annotators run once per part, decorators after every term change.
   let resolved = $state<ResolvedView | null>(null);
-  let hints = $state<MergedHints[]>([]);
+  let hints = $state.raw<MergedHints[]>([]);
   let annotated: Token[] = []; // tokens with annotations, for lookup providers
   let runGen = 0;
   let openPanelRef = $state<{ ext: ExtInfo; panelId: string } | null>(null);
@@ -118,7 +120,8 @@
       const k = cueAt(cues, ms);
       if (k !== cur) {
         cur = k;
-        if (playing) document.querySelector(`[data-cue="${k}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        const row = playing && textEl?.querySelector(`[data-cue="${k}"]`);
+        if (row) bringIntoView(row.getBoundingClientRect(), true);
       }
     }
     if (playing) raf = requestAnimationFrame(tick);
@@ -336,13 +339,14 @@
     opened = Date.now();
     readerBridge.openPanel = (extId, panelId) => {
       const ext = resolved?.active.find((e) => e.id === extId);
-      if (ext) openPanelRef = { ext, panelId };
+      if (ext) showPanel(ext, panelId);
     };
     readerBridge.openTerm = (lang, text) => {
       if (lang === view?.work.language) {
         sel = null;
         selGen++;
         detached = { text };
+        front = "word";
       }
     };
     load();
@@ -384,6 +388,7 @@
     sel = { start: units[lo].start, end: units[hi].end };
     ends = from <= to ? { anchor: units[lo].start, focus: units[hi].start } : { anchor: units[hi].start, focus: units[lo].start };
     detached = null;
+    front = "word";
   }
 
   function onPointerUp(e: MouseEvent) {
@@ -394,11 +399,15 @@
       const b = unitIndex(s.focusNode);
       if (a !== null && b !== null) {
         s.removeAllRanges();
-        return pick(a, b);
+        pick(a, b);
+        return void uncover(b);
       }
     }
     const i = unitIndex(e.target as Node);
-    if (i !== null && units[i].isWord) pick(i, i);
+    if (i !== null && units[i].isWord) {
+      pick(i, i);
+      void uncover(i);
+    }
   }
 
   /** Grow the selection by one word on either side (for touch screens, where dragging is awkward). */
@@ -423,7 +432,54 @@
   // Keyboard shortcuts (SPEC §8.4). What each key means is in reader-keys.ts.
   let textEl = $state<HTMLElement>();
   let playerEl = $state<HTMLElement>();
-  let sideEl = $state<HTMLElement>();
+  let layoutEl = $state<HTMLElement>();
+  let wordEl = $state<HTMLElement>();
+  let panelEl = $state<HTMLElement>();
+
+  // The word window and an extension's panel (SPEC §8.5). In a narrow window both lie along the bottom: one hides the other.
+  let front = $state<"word" | "panel">("word");
+  const wordOpen = $derived(!!((sel && range) || detached) && !!language);
+  const panelBeside = matchMedia("(min-width: 900px)");
+  const showsPanel = (ext: ExtInfo, panelId: string) => openPanelRef?.ext.id === ext.id && openPanelRef.panelId === panelId;
+  function showPanel(ext: ExtInfo, panelId: string) {
+    openPanelRef = { ext, panelId };
+    front = "panel";
+  }
+  function togglePanel(ext: ExtInfo, panelId: string) {
+    const hidden = wordOpen && front === "word" && !panelBeside.matches;
+    if (showsPanel(ext, panelId) && !hidden) openPanelRef = null;
+    else showPanel(ext, panelId);
+  }
+
+  // Below the text there is room to scroll its end clear of the window. When the window closes, the room stays if the text
+  // would jump without it.
+  let room = $state(false);
+  $effect(() => {
+    if (wordOpen || openPanelRef) room = true;
+    else if (untrack(() => room) && layoutEl) {
+      const spare = document.documentElement.scrollHeight - innerHeight - scrollY;
+      room = spare < parseFloat(getComputedStyle(layoutEl).paddingBottom);
+    }
+  });
+
+  // The on-screen keyboard: the window sits on top of it, and the word and the field stay in sight.
+  let keyboard = $state(0);
+  onMount(() => {
+    const fit = async () => {
+      keyboard = keyboardCover(innerHeight, visualViewport);
+      if (!wordOpen) return;
+      await rendered();
+      const field = document.activeElement;
+      if (field?.matches("input, textarea") && wordEl?.contains(field)) field.scrollIntoView({ block: "center" });
+      if (ends) void uncover(unitAt(ends.focus));
+    };
+    addEventListener("resize", fit);
+    visualViewport?.addEventListener("resize", fit);
+    return () => {
+      removeEventListener("resize", fit);
+      visualViewport?.removeEventListener("resize", fit);
+    };
+  });
 
   function onKey(e: KeyboardEvent) {
     const a = actionFor(e);
@@ -444,7 +500,10 @@
     if (a.do === "step") go(a.dir, a.kind, e.repeat);
     else if (a.do === "grow") grow(a.dir, e.repeat);
     else if (a.do === "status") void setStatus(a.status);
-    else if (a.do === "edit") editor?.editTranslation();
+    else if (a.do === "edit") {
+      front = "word";
+      void rendered().then(() => editor?.editTranslation());
+    }
     else if (a.do === "help") help = true;
     else if (a.do === "play") {
       if (player!.paused) void player!.play().catch(() => {});
@@ -472,14 +531,12 @@
   const unitAt = (offset: number) => units.findIndex((u) => u.end > offset);
   const elementOf = (i: number) => textEl?.querySelector<HTMLElement>(`[data-i="${i}"]`);
 
-  /** The part of the window where text can be read: below the menu and the player, above a word window docked at the bottom. */
+  const menuHeight = () => (textEl ? parseFloat(getComputedStyle(textEl).scrollMarginTop) || 0 : 0);
+  /** The part of the window where text can be read: below the menu and the player, above what is docked at the bottom. */
   function readable() {
-    const menu = textEl ? parseFloat(getComputedStyle(textEl).scrollMarginTop) || 0 : 0;
-    const top = Math.max(menu, playerEl?.getBoundingClientRect().bottom ?? 0);
-    const side = sideEl && getComputedStyle(sideEl);
-    // It grows as the word loads, so count its full height.
-    const covered = side?.position === "fixed" ? parseFloat(side.maxHeight) || sideEl!.offsetHeight : 0;
-    return { top, bottom: innerHeight - covered };
+    const top = Math.max(menuHeight(), playerEl?.getBoundingClientRect().bottom ?? 0);
+    const docked = [wordEl, panelEl].filter((el) => el && getComputedStyle(el).position === "fixed");
+    return { top, bottom: Math.min(innerHeight, ...docked.map((el) => el!.getBoundingClientRect().top)) };
   }
 
   /** Where to start with no word open: at the word that was open last if it is on screen, else at the edge of the screen. */
@@ -541,8 +598,8 @@
     const at = resumeAt();
     if (touched || closed || !at?.offset) return;
     const box = elementOf(findWord(units, Math.max(0, unitAt(at.offset)), 1))?.getBoundingClientRect();
-    // A player that sticks to the top covers what is under it.
-    if (box) window.scrollBy(0, box.top - (playerEl?.offsetHeight ?? 0) - 6);
+    // The menu, and a player that sticks below it, cover what is under them.
+    if (box) window.scrollBy(0, box.top - menuHeight() - (playerEl?.offsetHeight ?? 0) - 6);
   }
 
   function offsetNow(): number {
@@ -574,7 +631,7 @@
     const old = view?.position;
     if (!view || !p || touched || start !== undefined || p.readAt <= shownPlace) return;
     shownPlace = p.readAt;
-    if (old !== p) view.position = p;
+    if (old !== p) view = { ...view, position: p };
     if (p.finished) return;
     if (p.partId === partId) {
       if (player && p.mediaMs) player.currentTime = p.mediaMs / 1000;
@@ -585,15 +642,25 @@
   }
   let shownPlace = 0;
 
-  async function reveal(i: number) {
-    await rendered(); // opening the word window can move the text
+  /** Scroll just far enough to see `box`; not at all if it is in sight. */
+  function bringIntoView(box: DOMRect, smooth: boolean, room = 12) {
     const { top, bottom } = readable();
-    const box = elementOf(i)?.getBoundingClientRect();
-    if (box) window.scrollBy(0, scrollFor(box, top, bottom));
+    const by = scrollFor(box, top, bottom, room);
+    if (by) window.scrollBy({ top: by, behavior: smooth && !matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant" });
   }
 
-  async function saved() {
-    await load();
+  /** After a step by key: with some text around the word. */
+  async function reveal(i: number) {
+    await rendered(); // the word window is there now
+    const box = elementOf(i)?.getBoundingClientRect();
+    if (box) bringIntoView(box, false, 48);
+  }
+
+  /** After a click: only if the word window covers the word. */
+  async function uncover(i: number) {
+    await rendered();
+    const box = elementOf(i)?.getBoundingClientRect();
+    if (box) bringIntoView(box, true);
   }
 
   // Runs after this reader has gone, so it touches only shared state.
@@ -699,8 +766,18 @@
     await extHost.runCommand(c.ext, view.work.language, c.id, args);
   }
 
-  const cls = (u: Unit, i: number) =>
-    `w s${u.status}${range && i >= range.lo && i <= range.hi ? " sel" : ""}`;
+  // The selection is marked on its own words: asking every word of a long part whether it is selected takes longer than all
+  // the rest of opening one. Runs again when new statuses have replaced the classes.
+  $effect(() => {
+    if (!range) return;
+    const marked: Element[] = [];
+    for (let i = range.lo; i <= range.hi; i++) {
+      const el = units[i].isWord && elementOf(i);
+      if (el) marked.push(el);
+    }
+    for (const el of marked) el.classList.add("sel");
+    return () => marked.forEach((el) => el.classList.remove("sel"));
+  });
 </script>
 
 <svelte:window
@@ -723,7 +800,7 @@
   <LangData id={langdataId} />
   <button onclick={onBack}>Back</button>
 {:else if view}
-  <div class="layout" class:open={!!sel || !!detached || !!openPanelRef}>
+  <div class="layout" class:room class:media={!!view.media} class:paneled={!!openPanelRef} style:--keyboard={`${keyboard}px`} bind:this={layoutEl}>
     <div class="main">
       <div class="row bar">
         <button onclick={onBack}>← {from}</button>
@@ -733,17 +810,13 @@
         </span>
         {#each panels as { ext, panel } (ext.id + panel.id)}
           <button
-            aria-pressed={openPanelRef?.ext.id === ext.id && openPanelRef.panelId === panel.id}
-            onclick={() =>
-              (openPanelRef = openPanelRef?.ext.id === ext.id && openPanelRef.panelId === panel.id ? null : { ext, panelId: panel.id })}
-            >{panel.title}</button
-          >
+            aria-pressed={showsPanel(ext, panel.id)} onclick={() => togglePanel(ext, panel.id)}>{panel.title}</button>
         {/each}
         <button class="keys" title="Keyboard shortcuts (?)" onclick={() => (help = true)}>⌨ Shortcuts</button>
       </div>
 
       {#snippet unitView(u: Unit, i: number)}{#if u.isWord}{@const h = hints[i]}<span
-            class={cls(u, i)}
+            class={`w s${u.status}`}
             style={hintStyle(h)}
             title={h?.tooltip}
             data-i={i}
@@ -801,10 +874,10 @@
               <div class="row controls">
                 <button onclick={() => step(-1)} aria-label="Previous sentence" disabled={cues.length < 2}>⏮</button>
                 <button onclick={() => step(1)} aria-label="Next sentence" disabled={cues.length < 2}>⏭</button>
-                <button aria-pressed={repeat} onclick={toggleRepeat}>↻ Repeat sentence</button>
+                <button aria-pressed={repeat} onclick={toggleRepeat}>↻ Repeat<span class="long"> sentence</span></button>
                 <label class="row">
-                  Speed
-                  <select bind:value={rate}>
+                  <span class="long">Speed</span>
+                  <select aria-label="Speed" bind:value={rate}>
                     {#each [0.5, 0.75, 1, 1.25, 1.5] as r}<option value={r}>{r}×</option>{/each}
                   </select>
                 </label>
@@ -877,56 +950,35 @@
       </div>
     </div>
 
-    {#if (sel && range && language) || detached || openPanelRef}
-      <div class="side" bind:this={sideEl}>
-        {#if sel && range && language}
-          {#key selGen}
-            <aside class="editor">
-              <TermEditor
-                bind:this={editor}
-                {language}
-                {passing}
-                text={selectedText}
-                {scanText}
-                {lookupSections}
-                sentence={sentenceText}
-                commands={commandsFor("term")}
-                onCommand={(c) => runCommand(c, "term")}
-                onSaved={saved}
-                onClose={closeWord}
-                onExtend={extend}
-              />
-            </aside>
-          {/key}
-        {:else if detached && language}
-          {#key selGen}
-            <aside class="editor">
-              <TermEditor
-                bind:this={editor}
-                {language}
-                text={detached.text}
-                sentence=""
-                commands={[]}
-                onCommand={() => {}}
-                onSaved={saved}
-                onClose={closeWord}
-                onExtend={() => {}}
-              />
-            </aside>
-          {/key}
-        {/if}
-        {#if openPanelRef && view}
-          <aside class="panel">
-            <PanelHost
-              ext={openPanelRef.ext}
-              panelId={openPanelRef.panelId}
-              language={view.work.language}
-              refresh={refreshPanels}
-              onClose={() => (openPanelRef = null)}
-            />
-          </aside>
-        {/if}
-      </div>
+    {#if openPanelRef}
+      <aside class="panel docked" class:behind={wordOpen && front === "word"} bind:this={panelEl}>
+        <PanelHost
+          ext={openPanelRef.ext}
+          panelId={openPanelRef.panelId}
+          language={view.work.language}
+          refresh={refreshPanels}
+          onClose={() => (openPanelRef = null)}
+        />
+      </aside>
+    {/if}
+    {#if wordOpen && language}
+      <aside class="editor docked" class:behind={openPanelRef && front === "panel"} aria-label="Word" bind:this={wordEl}>
+        {#key selGen}
+          <TermEditor
+            bind:this={editor}
+            {language}
+            {passing}
+            text={detached?.text ?? selectedText}
+            {scanText}
+            {lookupSections}
+            commands={detached ? [] : commandsFor("term")}
+            onCommand={(c) => runCommand(c, "term")}
+            onSaved={load}
+            onClose={closeWord}
+            onExtend={detached ? undefined : extend}
+          />
+        {/key}
+      </aside>
     {/if}
   </div>
 {/if}
@@ -948,17 +1000,42 @@
     width: 100%;
   }
   .layout {
+    /* The word window's height is the same for every word, so nothing moves while results arrive or from word to word. */
+    --word-h: clamp(208px, 36dvh, 340px);
     display: grid;
-    grid-template-columns: 1fr;
-    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-5);
+  }
+  .layout.room {
+    padding-bottom: var(--word-h);
+  }
+  .docked {
+    background: var(--panel);
+  }
+  .editor {
+    position: fixed;
+    left: var(--frame-left);
+    right: 0;
+    bottom: var(--frame-bottom);
+    height: var(--word-h);
+    z-index: 5;
+    padding: 0 max(var(--sp-5), env(safe-area-inset-right, 0px)) 0 max(var(--sp-5), env(safe-area-inset-left, 0px));
+    border-top: 1px solid var(--ctl-line);
   }
   .text {
     scroll-margin-top: var(--frame-top);
     white-space: pre-wrap;
-    line-height: 2;
-    font-size: 1.15rem;
-    margin: 1rem 0;
+    font: 1.3rem / 1.9 var(--read);
+    max-width: 760px;
+    margin: var(--sp-4) auto;
     user-select: text;
+  }
+  .text button {
+    font-family: var(--ui);
+  }
+  /* The reading font has no letters of these languages. */
+  .text:is(:lang(ja), :lang(ko), :lang(zh)) {
+    font-family: var(--ui);
   }
   /* SPEC §16.9: no inter-word spaces are added for CJK, and line breaks follow strict rules. */
   .text.cjk,
@@ -979,7 +1056,8 @@
   .player audio,
   .player video {
     width: 100%;
-    max-height: 40vh;
+    /* Beside the word window there are still some lines of text to read. */
+    max-height: clamp(120px, calc(100dvh - var(--frame-top) - var(--word-h) - 220px), 40dvh);
   }
   .controls {
     margin-top: 0.3rem;
@@ -1050,8 +1128,9 @@
   .s98 {
     text-decoration: underline dotted var(--muted);
   }
-  .sel {
+  .w:global(.sel) {
     outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .bar {
     justify-content: space-between;
@@ -1069,11 +1148,6 @@
   }
   ruby rt {
     font-size: 0.55em;
-  }
-  .side {
-    display: flex;
-    flex-direction: column;
-    gap: 0.8rem;
   }
   .attribution {
     font-size: 0.85rem;
@@ -1102,41 +1176,61 @@
     width: 1.1rem;
     height: 1.1rem;
   }
-  aside {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 0.8rem;
-  }
+  /* Beside the text and above the word window, whether that is open or not: opening a word changes neither. */
   @media (min-width: 900px) {
-    .layout.open {
-      grid-template-columns: 1fr 22rem;
+    .layout.paneled {
+      grid-template-columns: minmax(0, 1fr) 22rem;
     }
-    .side {
+    :global(:root main.reading:has(.paneled)) {
+      --width: 1200px;
+    }
+    .panel {
       position: sticky;
-      top: calc(var(--frame-top) + 1rem);
+      top: calc(var(--frame-top) + var(--sp-4));
       align-self: start;
-      max-height: calc(100vh - var(--frame-top) - 2rem);
-      overflow: auto;
+      height: calc(100dvh - var(--frame-top) - var(--word-h) - 2 * var(--sp-4));
+      padding: var(--sp-3);
+      border: 1px solid var(--border);
+      border-radius: var(--r-box);
     }
   }
   @media (max-width: 899px) {
-    .side {
+    .panel {
       position: fixed;
       left: var(--frame-left);
       right: 0;
-      bottom: 0;
-      max-height: 60vh;
-      overflow: auto;
+      bottom: var(--frame-bottom);
+      height: var(--word-h);
       z-index: 5;
-      gap: 0;
+      padding: var(--sp-3) var(--sp-4);
+      border-top: 1px solid var(--ctl-line);
     }
-    aside {
-      border-radius: 14px 14px 0 0;
-      box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.25);
+    .behind {
+      visibility: hidden;
     }
-    .layout.open .main {
-      padding-bottom: 60vh;
+  }
+  /* A sheet from the bottom edge that leaves the word in sight, above the on-screen keyboard. */
+  @media (max-width: 760px) {
+    /* The player's buttons on one line. */
+    .controls .long {
+      display: none;
+    }
+    .layout {
+      --word-h: calc((100dvh - var(--keyboard, 0px)) * 0.54);
+    }
+    .layout.media {
+      --word-h: calc((100dvh - var(--keyboard, 0px)) * 0.46);
+    }
+    .docked {
+      bottom: var(--keyboard, 0px);
+      border: none;
+      border-radius: 16px 16px 0 0;
+      box-shadow: var(--shadow);
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    .editor {
+      padding: 0;
     }
   }
 </style>

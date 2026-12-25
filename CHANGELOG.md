@@ -36,6 +36,10 @@ their own versions.
 - Extensions: `alst.storage.local`, a key/value store that stays on the device.
 
 ### Changed
+- The word window lies along the bottom of the reader, in three columns, and the text no longer moves over for it. The word you clicked stays in sight.
+  On phones it is a sheet that leaves the word visible, above the on-screen keyboard. Notes, and dictionaries after the first, are folded away.
+- Texts are set in a reading font with shorter lines.
+- The panel of an extension stays beside the text while a word is open; in a small window it and the word window take turns.
 - A new look, light and dark.
 - Dictionaries, languages, transcription, devices, extensions, export and updates are now all in Settings.
 - Transcription is one screen: Whisper's models and options are part of it.
@@ -50,6 +54,10 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- Opening a word in a long text is faster.
+- While a recording plays, its current sentence no longer slips under the player or the word window.
+- A text opened where you left off no longer has that line hidden behind the menu.
+- The menu's items no longer overlap the language in a small window.
 - When two devices had different versions of the app, one of them named the wrong device to update.
 - Setting a word's status no longer wipes a translation or parent that a new review card or another device filled in while the word was open. The
   open word now shows such changes by itself, without touching what you are typing.
