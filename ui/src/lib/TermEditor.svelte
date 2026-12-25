@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
+  import { toast } from "./notify.svelte";
   import { api, lookupHref, STATUSES, statusLabel, type Language, type ScanResult, type TermView } from "./api";
   import type { LookupSection } from "./ext/types";
   import PitchGraph from "./PitchGraph.svelte";
@@ -29,6 +31,8 @@
   let parents = $state<string[]>([]);
   let newParent = $state("");
   let error = $state("");
+  /** Feedback of the last save: shown beside the button until the next edit. */
+  let saveState = $state<"" | "saving" | "saved">("");
   let loaded = "";
 
   // Reload when the selection is extended. Only the first load of an editor instance counts as a lookup event.
@@ -46,6 +50,7 @@
         notes = v.term?.notes ?? "";
         parents = v.term?.parents.map((p) => p.text) ?? [];
         error = "";
+        saveState = "";
         lookupSections?.(v)
           .then((s) => gen === openGen && (sections = s))
           .catch(() => gen === openGen && (sections = []));
@@ -68,32 +73,63 @@
     return () => (stale = true);
   });
 
-  async function save(patchStatus?: number) {
-    if (!tv) return;
+  // Any edit after a save makes "Saved" untrue, also one made while it is being saved.
+  let edits = 0;
+  const edited = () => {
+    edits++;
+    if (saveState === "saved") saveState = "";
+  };
+  let saves = 0;
+  let closed = false;
+  onDestroy(() => (closed = true));
+
+  /** Returns whether it was saved and is still the word shown. */
+  async function save(patchStatus?: number): Promise<boolean> {
+    if (!tv) return false;
+    const word = tv;
+    const n = ++saves;
+    // The user may open another word, or extend this one, before the answer comes.
+    const here = () => !closed && tv === word;
+    if (newParent.trim()) addParent();
+    const at = edits;
     error = "";
+    saveState = "saving";
     try {
-      if (newParent.trim()) addParent();
       const t = await api.saveTerm(
         language.id,
-        tv.text,
+        word.text,
         { status: patchStatus ?? status, translation, notes },
         parents,
-        [tv.key, tv.wordCount],
+        [word.key, word.wordCount],
       );
-      status = t.status;
       onSaved();
+      if (!here()) return false;
+      if (n === saves) {
+        status = t.status;
+        saveState = at === edits ? "saved" : "";
+      }
+      return true;
     } catch (e) {
-      error = String(e);
+      if (!here()) toast(`“${word.text}” was not saved: ${e}`, "error");
+      else {
+        if (n === saves) saveState = "";
+        error = `Not saved: ${e}`;
+      }
+      return false;
     }
   }
 
   function addParent() {
     const p = newParent.trim();
     if (p && !parents.includes(p)) parents = [...parents, p];
+    edited();
     newParent = "";
   }
 
-  const useDefinition = (g: string) => (translation = translation ? `${translation}; ${g.split("\n")[0]}` : g.split("\n")[0]);
+  const useDefinition = (g: string) => {
+    edited();
+    translation = translation ? `${translation}; ${g.split("\n")[0]}` : g.split("\n")[0];
+  };
 </script>
 
 <div class="head row">
@@ -117,37 +153,39 @@
 
 <label>
   Translation
-  <textarea rows="2" bind:value={translation}></textarea>
+  <textarea rows="2" bind:value={translation} oninput={edited}></textarea>
 </label>
 <label>
   Notes
-  <textarea rows="2" bind:value={notes}></textarea>
+  <textarea rows="2" bind:value={notes} oninput={edited}></textarea>
 </label>
 <div>
   Parents
   <div class="row chips">
     {#each parents as p (p)}
-      <span class="chip">{p} <button class="x" onclick={() => (parents = parents.filter((x) => x !== p))}>✕</button></span>
+      <span class="chip">{p} <button class="x" onclick={() => (edited(), (parents = parents.filter((x) => x !== p)))}>✕</button></span>
     {/each}
   </div>
   <div class="row">
     <input
       placeholder="Add parent term"
       bind:value={newParent}
+      oninput={edited}
       onkeydown={(e) => e.key === "Enter" && (e.preventDefault(), addParent())}
     />
     <button onclick={addParent}>Add</button>
   </div>
 </div>
 <div class="row actions">
-  <button class="primary" onclick={() => save()}>Save</button>
+  <button class="primary" disabled={!tv || saveState === "saving"} onclick={() => save()}>Save</button>
+  <span class="saved" role="status">{saveState === "saved" ? "✓ Saved" : saveState === "saving" ? "Saving…" : ""}</span>
 </div>
-{#if error}<p class="error">{error}</p>{/if}
+{#if error}<p class="error" role="alert">{error}</p>{/if}
 
 {#if commands.length}
   <div class="row links">
     {#each commands as c (c.ext.id + c.id)}
-      <button onclick={async () => { await save(); onCommand(c); }} title={c.ext.name}>{c.title}</button>
+      <button onclick={async () => { if (await save()) onCommand(c); }} title={c.ext.name}>{c.title}</button>
     {/each}
   </div>
 {/if}
@@ -279,6 +317,10 @@
     border: none;
     padding: 0 0.3rem;
     background: transparent;
+  }
+  .saved {
+    color: var(--role-info);
+    font-size: 0.9rem;
   }
   .actions,
   .links {

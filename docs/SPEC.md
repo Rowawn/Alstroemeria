@@ -125,7 +125,7 @@ Append-only, never updated. It records what happened, so future modules (statist
 
 | type | payload |
 |---|---|
-| `term.status` | `{from, to}` |
+| `term.status` | `{from, to}`; undoing "mark remaining new words as known" writes `{from: 99, to: 0}` for each word taken back (M12) |
 | `term.lookup` | `{source: "popup"|"dict", dict_id}` |
 | `part.read` | `{words_read, unknown_count, duration_ms}` |
 | `media.listen` | `{part_id, seconds}` |

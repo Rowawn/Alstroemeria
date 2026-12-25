@@ -21,6 +21,9 @@
     onBack: () => void;
   } = $props();
 
+  /** Remembers the "mark remaining new words as known" box on this device. */
+  const MARK_KNOWN = "alst.reader.markKnown";
+
   let view = $state<PartView | null>(null);
   let error = $state("");
   /** Set while this part waits for language data (SPEC §17.3). */
@@ -29,7 +32,7 @@
   let sel = $state<{ start: number; end: number } | null>(null);
   let selGen = $state(0); // new editor instance per click/drag, not per extend
   let finishing = $state(false);
-  let markKnown = $state(true);
+  let markKnown = $state(localStorage.getItem(MARK_KNOWN) === "yes");
   let opened = Date.now();
   // Extensions (SPEC §6.9.6): annotators run once per part, decorators after every term change.
   let resolved = $state<ResolvedView | null>(null);
@@ -302,7 +305,9 @@
     readerBridge.current = view ? { workId: view.work.id, partId, language: view.work.language } : null;
   });
 
+  let closed = false;
   onDestroy(() => {
+    closed = true;
     reportListening();
     if (raf) cancelAnimationFrame(raf);
     runGen++;
@@ -359,12 +364,35 @@
     await load();
   }
 
+  // Runs after this reader has gone, so it touches only shared state.
+  async function undoFinish(undo: string) {
+    try {
+      const n = await api.undoFinish(undo);
+      sync.tick++; // whatever is open now reloads
+      toast(n === 1 ? "1 word is new again" : `${n} words are new again`);
+    } catch (e) {
+      toast(`Could not undo: ${e}`, "error");
+    }
+  }
+
   async function finish() {
+    if (finishing) return;
+    finishing = true;
     reportListening();
-    await api.finishPart(partId, markKnown, Date.now() - opened);
-    finishing = false;
-    sel = null;
     const next = view?.parts[idx + 1];
+    try {
+      const { marked, undo } = await api.finishPart(partId, markKnown, Date.now() - opened);
+      if (marked && undo) {
+        toast(`Marked ${marked} ${marked === 1 ? "word" : "words"} as known`, "info", { label: "Undo", run: () => undoFinish(undo) });
+      }
+    } catch (e) {
+      toast(`Could not finish this part: ${e}`, "error");
+      return;
+    } finally {
+      finishing = false;
+    }
+    if (closed) return; // the user has already gone elsewhere
+    sel = null;
     if (next) onOpen(next.id);
     else onBack();
   }
@@ -586,21 +614,15 @@
 
       <div class="row bar">
         <button disabled={idx <= 0} onclick={() => onOpen(view!.parts[idx - 1].id)}>‹ Previous</button>
-        <button onclick={() => (finishing = true)}>Finish part ✓</button>
-        <button disabled={idx >= view.parts.length - 1} onclick={() => onOpen(view!.parts[idx + 1].id)}>Next ›</button>
-      </div>
-      {#if finishing}
-        <div class="finish">
-          <label>
-            <input type="checkbox" bind:checked={markKnown} />
+        <div class="row finish">
+          <label class="row">
+            <input type="checkbox" bind:checked={markKnown} onchange={() => localStorage.setItem(MARK_KNOWN, markKnown ? "yes" : "no")} />
             Mark remaining new words as known
           </label>
-          <div class="row">
-            <button class="primary" onclick={finish}>Finish</button>
-            <button onclick={() => (finishing = false)}>Cancel</button>
-          </div>
+          <button class="primary" disabled={finishing} onclick={finish}>Finish part ✓</button>
         </div>
-      {/if}
+        <button disabled={idx >= view.parts.length - 1} onclick={() => onOpen(view!.parts[idx + 1].id)}>Next ›</button>
+      </div>
     </div>
 
     {#if (sel && range && language) || detached || openPanelRef}
@@ -794,11 +816,18 @@
     cursor: pointer;
   }
   .finish {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 0.8rem;
-    margin-top: 0.6rem;
-    background: var(--panel);
+    justify-content: center;
+  }
+  @media (max-width: 40rem) {
+    /* Its own line, above Previous and Next. */
+    .finish {
+      order: -1;
+      flex-basis: 100%;
+    }
+  }
+  .finish input {
+    width: 1.1rem;
+    height: 1.1rem;
   }
   aside {
     background: var(--panel);

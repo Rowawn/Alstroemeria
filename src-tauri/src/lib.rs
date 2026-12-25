@@ -400,9 +400,17 @@ fn save_term(
     Ok(term)
 }
 
+#[derive(Serialize)]
+struct Finished {
+    /// Words set to "well known".
+    marked: usize,
+    /// Pass to `undo_finish` to take that back. A string: it doesn't fit a JavaScript number.
+    undo: Option<String>,
+}
+
 /// Mark a part as read; optionally set its still-unknown words to "well known" (99).
 #[tauri::command(async)]
-fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, mark_known: bool, duration_ms: i64) -> Res<usize> {
+fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, mark_known: bool, duration_ms: i64) -> Res<Finished> {
     let mut store = state.store()?;
     let part = store.get_part(&part_id).map_err(err)?;
     let work = store.get_work(&part.work_id).map_err(err)?;
@@ -426,9 +434,18 @@ fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, m
     store.emit_event("part.read", Some(&work.language), Some(("part", &part_id)), &payload).map_err(err)?;
     // Which known concepts the part exposed the reader to (SPEC §11.6); no effect on scheduling.
     alst_srs::concept::emit_exposure(&mut store, &part_id, &alst_ext::srs_api::LangSeg(Some(&lang))).map_err(err)?;
-    let created = if mark_known { store.create_terms(&work.language, &unknown, 99).map_err(err)? } else { 0 };
+    let created = if mark_known && !unknown.is_empty() { Some(store.create_terms(&work.language, &unknown, 99).map_err(err)?) } else { None };
     state.forward_events(&app, &store);
-    Ok(created)
+    Ok(Finished { marked: created.map_or(0, |c| c.count), undo: created.map(|c| c.stamp.to_string()) })
+}
+
+/// Make the words a `finish_part` marked new again, except those changed since. The part stays read. Returns how many.
+#[tauri::command(async)]
+fn undo_finish(app: tauri::AppHandle, state: State<AppState>, undo: String) -> Res<usize> {
+    let mut store = state.store()?;
+    let restored = store.undo_create_terms(undo.parse().map_err(err)?).map_err(err)?;
+    state.forward_events(&app, &store);
+    Ok(restored)
 }
 
 // ---- dictionaries ---------------------------------------------------------------------------
@@ -688,6 +705,7 @@ pub fn run() {
             open_term,
             save_term,
             finish_part,
+            undo_finish,
             import_dictionary,
             list_dictionaries,
             delete_dictionary,

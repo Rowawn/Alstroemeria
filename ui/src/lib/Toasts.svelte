@@ -5,8 +5,11 @@
 <div class="toasts" aria-live="polite">
   {#each toasts as t (t.id)}
     <div class="toast" class:error={t.kind === "error"}>
-      <span>{t.message}</span>
-      <button onclick={() => dismiss(t.id)} aria-label="Dismiss">✕</button>
+      <span class="message">{t.message}</span>
+      {#if t.action}
+        <button class="action" onclick={() => (dismiss(t.id), t.action!.run())}>{t.action.label}</button>
+      {/if}
+      <button class="close" onclick={() => dismiss(t.id)} aria-label="Dismiss">✕</button>
     </div>
   {/each}
 </div>
@@ -40,7 +43,14 @@
   .toast.error {
     border-left-color: #d03050;
   }
-  button {
+  .message {
+    flex: 1;
+  }
+  .action {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .close {
     border: none;
     background: none;
     padding: 0 0.2rem;

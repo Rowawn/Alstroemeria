@@ -260,7 +260,8 @@ export const api = {
   dictMeta: (language: string, term: string, mode: "freq" | "pitch", reading?: string) =>
     invoke<MetaResult[]>("dict_meta", { language, term, reading: reading ?? null, mode }),
   finishPart: (partId: string, markKnown: boolean, durationMs: number) =>
-    invoke<number>("finish_part", { partId, markKnown, durationMs }),
+    invoke<{ marked: number; undo: string | null }>("finish_part", { partId, markKnown, durationMs }),
+  undoFinish: (undo: string) => invoke<number>("undo_finish", { undo }),
   dictionaries: () => invoke<DictInfo[]>("list_dictionaries"),
   importDictionary: async (language: string, file: File) =>
     invoke<DictInfo>("import_dictionary", await bytesOf(file), { headers: { "x-language": language } }),

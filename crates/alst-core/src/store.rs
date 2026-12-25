@@ -333,6 +333,13 @@ pub fn term_id(language: &str, text_lc: &str) -> String {
     derive_id("terms", &[language, text_lc])
 }
 
+/// What `create_terms` did. `stamp` identifies the batch for `undo_create_terms`.
+#[derive(Debug, Clone, Copy)]
+pub struct CreatedTerms {
+    pub count: usize,
+    pub stamp: u64,
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         Self::from_conn(crate::db::open(path)?)
@@ -659,22 +666,49 @@ impl Store {
         self.term_by_id(&id)
     }
 
-    /// Create any missing terms with `status` (existing terms are left alone). Returns how many were created.
-    pub fn create_terms(&mut self, language: &str, items: &[(String, String, i64)], status: i64) -> Result<usize> {
+    /// Create any missing terms with `status` (existing terms are left alone).
+    pub fn create_terms(&mut self, language: &str, items: &[(String, String, i64)], status: i64) -> Result<CreatedTerms> {
         let patch = TermPatch { status: Some(status), ..Default::default() };
         validate_patch(&patch)?;
         let stamp = self.clock.tick(hlc::wall_ms());
         let site = self.site_id.clone();
         let tx = self.conn.transaction()?;
-        let mut created = 0;
+        let mut count = 0;
         for (text, text_lc, wc) in items {
             if find_term(&tx, language, text_lc)?.is_none() {
                 upsert_term(&tx, &site, stamp, language, text, text_lc, *wc, &patch, true)?;
-                created += 1;
+                count += 1;
             }
         }
         tx.commit()?;
-        Ok(created)
+        Ok(CreatedTerms { count, stamp })
+    }
+
+    /// Take back a `create_terms`, given its `stamp`: tombstones the terms it created, except those changed since (any
+    /// column, or a parent link from or to the term). Returns how many it removed; a second call removes none.
+    pub fn undo_create_terms(&mut self, created_stamp: u64) -> Result<usize> {
+        let stamp = self.clock.tick(hlc::wall_ms());
+        let site = self.site_id.clone();
+        let tx = self.conn.transaction()?;
+        // Only creating a term writes its `created_at`, and every write has its own stamp.
+        let terms: Vec<(String, String, i64)> = tx
+            .prepare(
+                "SELECT t.id, t.language, t.status FROM _changes made JOIN terms t ON t.id = made.row_id
+                 WHERE made.hlc = ?1 AND made.site_id = ?2 AND made.tbl = 'terms' AND made.col = 'created_at' AND t.deleted = 0
+                   AND NOT EXISTS (SELECT 1 FROM _changes c WHERE c.tbl = 'terms' AND c.row_id = t.id
+                                   AND (c.hlc > ?1 OR (c.site_id <> ?2 AND c.hlc <> ?1)))
+                   AND NOT EXISTS (SELECT 1 FROM term_parents p JOIN _changes c ON c.tbl = 'term_parents' AND c.row_id = p.id
+                                   WHERE (p.term_id = t.id OR p.parent_id = t.id) AND p.deleted = 0 AND c.hlc > ?1)",
+            )?
+            .query_map(params![created_stamp as i64, site], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (id, language, status) in &terms {
+            update_cols(&tx, "terms", id, &[("deleted", 1.into())], stamp, &site)?;
+            let payload = serde_json::json!({ "from": status, "to": 0 });
+            insert_event(&tx, &site, stamp, "term.status", Some(language), Some(("term", id)), &payload)?;
+        }
+        tx.commit()?;
+        Ok(terms.len())
     }
 
     pub fn find_term(&self, language: &str, text_lc: &str) -> Result<Option<Term>> {
@@ -1817,10 +1851,39 @@ mod tests {
         s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
         let items: Vec<(String, String, i64)> =
             ["uno", "dos", "tres"].iter().map(|w| (w.to_string(), w.to_string(), 1)).collect();
-        assert_eq!(s.create_terms("es", &items, 99).unwrap(), 2);
+        assert_eq!(s.create_terms("es", &items, 99).unwrap().count, 2);
         let by: std::collections::HashMap<_, _> = s.term_states("es").unwrap().into_iter().map(|t| (t.text_lc, t.status)).collect();
         assert_eq!((by["uno"], by["dos"], by["tres"]), (3, 99, 99));
         assert_eq!(s.list_terms("es", 99, 99).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn undoing_created_terms_removes_only_those_untouched_since() {
+        let mut s = Store::open_in_memory().unwrap();
+        let word = |w: &str| (w.to_string(), w.to_string(), 1);
+        s.save_term("es", "old", "old", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
+        s.create_terms("es", &[word("earlier")], 99).unwrap();
+        // "gone" was deleted once, with a translation; finishing brings it back blank.
+        s.save_term("es", "gone", "gone", 1, &TermPatch { translation: Some("x".into()), ..Default::default() }).unwrap();
+        s.delete_term("es", "gone").unwrap();
+        let made = s.create_terms("es", &["old", "gone", "plain", "edited", "parent", "child", "again"].map(word), 99).unwrap();
+        assert_eq!(made.count, 6);
+
+        s.save_term("es", "edited", "edited", 1, &TermPatch { translation: Some("t".into()), ..Default::default() }).unwrap();
+        let parent = s.find_term("es", "parent").unwrap().unwrap().id;
+        let child = s.find_term("es", "child").unwrap().unwrap().id;
+        s.set_term_parents(&child, &[parent]).unwrap();
+        // changed and changed back: still the user's decision
+        s.save_term("es", "again", "again", 1, &TermPatch { status: Some(2), ..Default::default() }).unwrap();
+        s.save_term("es", "again", "again", 1, &TermPatch { status: Some(99), ..Default::default() }).unwrap();
+
+        let events = event_count(&s, "term.status");
+        assert_eq!(s.undo_create_terms(made.stamp).unwrap(), 2, "plain and gone");
+        assert_eq!(event_count(&s, "term.status"), events + 2);
+        let mut left: Vec<String> = s.term_states("es").unwrap().into_iter().map(|t| t.text_lc).collect();
+        left.sort();
+        assert_eq!(left, ["again", "child", "earlier", "edited", "old", "parent"]);
+        assert_eq!(s.undo_create_terms(made.stamp).unwrap(), 0, "only once");
     }
 
     #[test]
