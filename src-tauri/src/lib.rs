@@ -265,6 +265,28 @@ fn review_due(state: State<AppState>, language: String, tz: i64) -> Res<usize> {
     alst_srs::sched::due_count(state.store()?.read_conn(), &language, sync::now_ms(), tz).map_err(err)
 }
 
+/// What Home shows and plans from (SPEC §3.2).
+#[tauri::command(async)]
+fn home_overview(state: State<AppState>, language: String, tz: i64) -> Res<alst_srs::today::Overview> {
+    alst_srs::today::overview(&*state.store()?, &language, sync::now_ms(), tz).map_err(err)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Glance {
+    text: String,
+    new_words: usize,
+}
+
+/// The lines at a place, and how many words of the part are New.
+#[tauri::command(async)]
+fn part_glance(state: State<AppState>, part_id: String, offset: usize) -> Res<Glance> {
+    let store = state.store()?;
+    let part = store.library_part(&part_id).map_err(err)?;
+    let units = units_for(&store, &state.lang(&part.language)?, &part.id, &part.text)?;
+    Ok(Glance { text: alst_text::reader::excerpt(&part.text, offset, 240), new_words: alst_text::reader::new_words(&units).len() })
+}
+
 #[tauri::command]
 fn list_parts(state: State<AppState>, work_id: String) -> Res<Vec<PartInfo>> {
     state.store()?.list_parts(&work_id).map_err(err)
@@ -790,6 +812,8 @@ pub fn run() {
             delete_work,
             list_parts,
             review_due,
+            home_overview,
+            part_glance,
             create_work,
             import_epub,
             import_url,

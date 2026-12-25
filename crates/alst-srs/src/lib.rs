@@ -10,6 +10,7 @@ pub mod render;
 pub mod replay;
 pub mod sched;
 pub mod template;
+pub mod today;
 
 pub use alst_core::{Error, Result};
 pub use replay::attach;
