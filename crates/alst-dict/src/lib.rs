@@ -95,6 +95,24 @@ pub fn import(conn: &mut Connection, zip_bytes: &[u8], language: &str, now_ms: i
     build(conn, zip_bytes, language, now_ms)
 }
 
+/// `import`, then keep the archive and record it as a synced row, so other devices can import it too (SPEC §9.6). Whoever
+/// uses `store` waits only for that last, short step. Lock order: `BUILDING`, then the store; never ask for `BUILDING` with
+/// the store in hand, because an import takes minutes.
+pub fn import_archive(store: &Mutex<alst_core::Store>, conn: &mut Connection, media: &alst_core::media::MediaDir, zip_bytes: &[u8], language: &str, now_ms: i64) -> Result<DictInfo> {
+    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut info = build(conn, zip_bytes, language, now_ms)?;
+    let (hash, size) = media.put_bytes(zip_bytes, 512 << 20).map_err(fmt)?;
+    {
+        let mut s = store.lock().map_err(fmt)?;
+        s.register_media(&hash, "application/zip", size as i64, Some(&format!("{}.zip", info.title))).map_err(fmt)?;
+        s.put_dictionary(&hash, &info.title, info.revision.as_deref(), language).map_err(fmt)?;
+    }
+    replace(conn, info.id, &hash)?;
+    info.source_id = Some(hash);
+    apply_order(conn)?; // a dictionary imported again takes its old place
+    Ok(info)
+}
+
 /// Entries are written in batches under a dictionary marked as `building`, which nothing uses until it is complete.
 fn build(conn: &mut Connection, zip_bytes: &[u8], language: &str, now_ms: i64) -> Result<DictInfo> {
     let mut zip = zip::ZipArchive::new(Cursor::new(zip_bytes)).map_err(fmt)?;
@@ -231,7 +249,7 @@ fn each_row(json: &[u8], f: impl FnMut(Vec<Value>) -> Result<()>) -> Result<()> 
     }
 }
 
-/// Remove the entries of dictionaries that were replaced. Takes as long as an import, so run it in the background.
+/// Remove the entries of dictionaries that were replaced or deleted. Takes as long as an import, so run it in the background.
 pub fn clear_replaced(conn: &Connection) -> Result<()> {
     let ids: Vec<i64> = {
         let mut stmt = conn.prepare("SELECT id FROM local_dict_dicts WHERE building = 2")?;
@@ -262,11 +280,6 @@ fn purge(conn: &Connection, id: i64) -> Result<()> {
 /// Remember which synced `dictionaries` row (the archive's media hash) a local index was built from (SPEC §9.6). It then
 /// takes the place of the earlier index of that archive, or of the same dictionary imported before archives were kept;
 /// `clear_replaced` removes those.
-pub fn set_source(conn: &mut Connection, id: i64, source: &str) -> Result<()> {
-    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
-    replace(conn, id, source)
-}
-
 fn replace(conn: &mut Connection, id: i64, source: &str) -> Result<()> {
     let old: Vec<(i64, i64, i64)> = {
         let mut stmt = conn.prepare(
@@ -315,14 +328,19 @@ pub fn reconcile(conn: &mut Connection, live: &[alst_core::DictionaryRow], delet
     // Left by an import that was interrupted: no other is running.
     conn.execute("UPDATE local_dict_dicts SET building = 2 WHERE building = 1", [])?;
     for id in deleted {
-        out.removed += conn.execute("DELETE FROM local_dict_dicts WHERE source_id = ?1", [id])?;
+        // The caller's lists are from before the wait for another import, which may have added this one again.
+        let sql = "UPDATE local_dict_dicts SET building = 2 WHERE source_id = ?1 AND building = 0 AND NOT EXISTS (SELECT 1 FROM dictionaries WHERE id = ?1 AND deleted = 0)";
+        out.removed += conn.execute(sql, [id])?;
     }
     let have: HashSet<String> = {
-        let mut stmt = conn.prepare("SELECT source_id FROM local_dict_dicts WHERE source_id IS NOT NULL AND format >= ?1")?;
+        let mut stmt = conn.prepare("SELECT source_id FROM local_dict_dicts WHERE source_id IS NOT NULL AND building = 0 AND format >= ?1")?;
         stmt.query_map([FORMAT], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
     };
     let now = alst_core::hlc::wall_ms() as i64;
     for d in live.iter().filter(|d| !have.contains(&d.id)) {
+        if conn.query_row("SELECT count(*) FROM dictionaries WHERE id = ?1 AND deleted = 1", [&d.id], |r| r.get::<_, i64>(0))? > 0 {
+            continue;
+        }
         let Some(path) = media.path(&d.media_hash).filter(|p| p.is_file()) else { continue };
         let result = std::fs::read(&path).map_err(|e| fmt(e)).and_then(|bytes| build(conn, &bytes, &d.language, now));
         match result {
@@ -535,8 +553,10 @@ pub fn source_of(conn: &Connection, id: i64) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT source_id FROM local_dict_dicts WHERE id = ?1", [id], |r| r.get(0)).unwrap_or(None))
 }
 
+/// Take a dictionary out of use at once. `clear_replaced` removes its entries, which takes long; if that is interrupted, the
+/// next start finishes it.
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute("DELETE FROM local_dict_dicts WHERE id = ?1", [id])?; // entries cascade
+    conn.execute("UPDATE local_dict_dicts SET building = 2 WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -661,10 +681,15 @@ pub fn lookup_word(conn: &Connection, language: &str, query: &str, table: &FormT
     let name_entries = found.split_off(counts).into_iter().filter(|f| f.result.form_of.is_empty());
     let (links, own): (Vec<Found>, Vec<Found>) = found.into_iter().partition(|f| !f.result.form_of.is_empty());
     let links: Vec<Found> = links.into_iter().filter(|f| same(&f.result.term)).collect();
-    let decides = links.iter().min_by_key(|f| f.monolingual).map(|f| f.result.dict_id); // the first of the equal ones
-    let mut terms: Vec<(&str, Vec<String>)> = Vec::new();
     // A word isn't a form of itself, nor of an idiom it stands in: "vino" is listed under "llamar al pan, pan, y al vino, vino".
     let useful = |f: &&FormOf| !same(&f.term) && !mentions(&f.term, &lower);
+    let first = |only_useful: bool| {
+        let says = links.iter().filter(|l| !only_useful || l.result.form_of.iter().any(|f| useful(&f)));
+        says.min_by_key(|f| f.monolingual).map(|f| f.result.dict_id) // the first of the equal ones
+    };
+    // A dictionary with none but such links names no form, so the next one does; it can still say the word is one itself.
+    let (preferred, decides) = (first(false), first(true));
+    let mut terms: Vec<(&str, Vec<String>)> = Vec::new();
     for f in links.iter().filter(|f| Some(f.result.dict_id) == decides).flat_map(|f| &f.result.form_of).filter(useful) {
         match terms.iter_mut().find(|(t, _)| *t == f.term) {
             Some((_, labels)) => labels.extend(f.labels.iter().cloned()),
@@ -682,7 +707,7 @@ pub fn lookup_word(conn: &Connection, language: &str, query: &str, table: &FormT
         })
     };
     let own: Vec<Found> = own.into_iter().filter(|f| !restates(f)).collect();
-    out.headword = own.iter().any(|f| decides.is_none_or(|d| d == f.result.dict_id));
+    out.headword = own.iter().any(|f| decides.is_none() || [preferred, decides].contains(&Some(f.result.dict_id)));
     out.entries = own.into_iter().chain(name_entries).map(|f| f.result).collect();
     Ok(out)
 }
@@ -1144,7 +1169,7 @@ mod tests {
         delete(&conn, b).unwrap();
         add("D", r#"[["食べる","たべる","","v1",1,["d: eat"],1,""]]"#);
         let again = add("B", r#"[["食べる","たべる","","v1",1,["b: eat"],1,""]]"#);
-        set_source(&mut conn, again, "hash-b").unwrap();
+        replace(&mut conn, again, "hash-b").unwrap();
         assert_eq!(all(&conn), ["CADB"; 4]);
         // `reconcile` applies the order, as after a sync that brought a new one.
         let media = alst_core::media::MediaDir::new(path.with_extension("media"));
@@ -1167,9 +1192,83 @@ mod tests {
         set_enabled(&conn, info.id, false).unwrap();
         assert!(lookup(&conn, "es", "gato", 5).unwrap().is_empty());
         assert!(!list(&conn).unwrap()[0].enabled);
+        set_enabled(&conn, info.id, true).unwrap();
+        let rows = |conn: &Connection| -> i64 { conn.query_row("SELECT (SELECT count(*) FROM local_dict_entries) + (SELECT count(*) FROM local_dict_dicts)", [], |r| r.get(0)).unwrap() };
+        let all = rows(&conn);
         delete(&conn, info.id).unwrap();
-        let n: i64 = conn.query_row("SELECT count(*) FROM local_dict_entries", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 0);
+        assert!(lookup(&conn, "es", "gato", 5).unwrap().is_empty() && list(&conn).unwrap().is_empty(), "gone for the user at once");
+        assert_eq!(rows(&conn), all, "the long part is left to the background");
+        // The app stopped partway through that: the next start goes on.
+        conn.execute("DELETE FROM local_dict_entries WHERE id = (SELECT min(id) FROM local_dict_entries)", []).unwrap();
+        let media = alst_core::media::MediaDir::new(std::env::temp_dir().join("alst-dict-none"));
+        reconcile(&mut conn, &[], &[], &media).unwrap();
+        assert_eq!(rows(&conn), 0);
+    }
+
+    #[test]
+    fn a_deleted_dictionary_can_come_back_before_its_entries_are_cleared() {
+        let dir = std::env::temp_dir().join(format!("alst-dict-back-{}", alst_core::store::new_id()));
+        let media = alst_core::media::MediaDir::new(dir.join("media"));
+        let store = Mutex::new(alst_core::Store::open(&dir.join("a.db")).unwrap());
+        let mut conn = alst_core::db::open(&dir.join("a.db")).unwrap();
+        let info = import_archive(&store, &mut conn, &media, &v3(), "es", 1).unwrap();
+        let hash = info.source_id.clone().unwrap();
+        assert_eq!(list(&conn).unwrap()[0].source_id, Some(hash.clone()));
+        delete(&conn, info.id).unwrap();
+        // Added again on another device.
+        let live = store.lock().unwrap().dictionaries().unwrap();
+        assert_eq!(reconcile(&mut conn, &live, &[], &media).unwrap().imported.len(), 1);
+        // A list of deleted dictionaries from before that doesn't take it away.
+        assert_eq!(reconcile(&mut conn, &[], std::slice::from_ref(&hash), &media).unwrap().removed, 0);
+        assert_eq!(lookup(&conn, "es", "perro", 5).unwrap().len(), 1);
+        // Nor does an older list of live ones bring back one that was deleted since.
+        delete(&conn, list(&conn).unwrap()[0].id).unwrap();
+        store.lock().unwrap().delete_dictionary(&hash).unwrap();
+        assert!(reconcile(&mut conn, &live, &[], &media).unwrap().imported.is_empty());
+        drop((store, conn));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An import never waits for another one with the store in its hands: that would freeze the app for minutes.
+    #[test]
+    fn the_store_stays_free_while_imports_wait_for_each_other() {
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, Instant};
+        const LONG: Duration = Duration::from_secs(60);
+        let dir = std::env::temp_dir().join(format!("alst-dict-wait-{}", alst_core::store::new_id()));
+        let db = dir.join("a.db");
+        let store = Arc::new(Mutex::new(alst_core::Store::open(&db).unwrap()));
+        let conn = alst_core::db::open(&db).unwrap();
+        let import = |zip: Vec<u8>| {
+            let (store, db, media) = (store.clone(), db.clone(), alst_core::media::MediaDir::new(dir.join("media")));
+            std::thread::spawn(move || import_archive(&store, &mut alst_core::db::open(&db).unwrap(), &media, &zip, "es", 1).unwrap())
+        };
+        // The first import has written its entries and needs the store, which is in use.
+        let in_use = store.lock().unwrap();
+        let first = import(v3());
+        let start = Instant::now();
+        while list(&conn).unwrap().is_empty() {
+            assert!(start.elapsed() < LONG);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        // Another starts if it can, and takes long.
+        let second = BUILDING.try_lock();
+        drop(in_use);
+        std::thread::sleep(Duration::from_millis(200));
+        let (tx, rx) = mpsc::channel();
+        let s = store.clone();
+        std::thread::spawn(move || {
+            drop(s.lock());
+            tx.send(()).ok();
+        });
+        rx.recv_timeout(LONG).expect("the store is locked for as long as the second import takes");
+        drop(second);
+        first.join().unwrap();
+        import(es_en()).join().unwrap();
+        assert_eq!(list(&conn).unwrap().len(), 2);
+        assert_eq!(store.lock().unwrap().dictionaries().unwrap().len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1329,13 +1428,33 @@ mod tests {
     }
 
     #[test]
+    fn a_dictionary_with_only_useless_links_does_not_decide_the_form() {
+        let mut conn = alst_core::db::open_in_memory().unwrap();
+        // The first dictionary lists vino only under an idiom and hablara only as itself.
+        let first = [
+            form("vino", "v", "llamar al pan, pan, y al vino, vino", &["gerund"]),
+            form("hablara", "v", "hablara", &["alternative"]),
+            marked("vino", "n masc", "n", &li("wine")),
+        ];
+        let second = [form("vino", "v", "venir", &["third-person singular preterite"]), form("hablara", "v", "hablar", &["first-person singular imperfect subjunctive"])];
+        import(&mut conn, &dict("one", "en", &first), "es", 1).unwrap();
+        import(&mut conn, &dict("two", "en", &second), "es", 2).unwrap();
+        let forms = |w: &str| word(&conn, w).forms.into_iter().map(|f| f.term).collect::<Vec<_>>();
+        assert_eq!(forms("hablara"), ["hablar"]);
+        assert_eq!(forms("vino"), ["venir"]);
+        assert_eq!(word(&conn, "hablara").only_form(), Some("hablar"));
+        let vino = word(&conn, "vino");
+        assert!(vino.headword && vino.only_form().is_none(), "a noun too, says the first dictionary");
+    }
+
+    #[test]
     fn old_indexes_are_built_again_in_place_or_ask_to_be_imported_again() {
         use alst_core::media::MediaDir;
         let media = MediaDir::new(std::env::temp_dir().join(format!("alst-dict-old-{}", alst_core::store::new_id())));
         let (hash, _) = media.put_bytes(&es_en(), 1 << 28).unwrap();
         let mut conn = alst_core::db::open_in_memory().unwrap();
         let kept = import(&mut conn, &es_en(), "es", 1).unwrap().id;
-        set_source(&mut conn, kept, &hash).unwrap();
+        replace(&mut conn, kept, &hash).unwrap();
         set_enabled(&conn, kept, false).unwrap();
         import(&mut conn, &es_es(), "es", 2).unwrap();
         // As an older version left them; and one interrupted half-way.
@@ -1357,7 +1476,7 @@ mod tests {
 
         // The user imports the other one again: it replaces the old index.
         let again = import(&mut conn, &es_es(), "es", 9).unwrap().id;
-        set_source(&mut conn, again, "archive").unwrap();
+        replace(&mut conn, again, "archive").unwrap();
         let all = list(&conn).unwrap();
         assert_eq!(all.iter().map(|d| (d.title.as_str(), d.needs_reimport)).collect::<Vec<_>>(), [("es-en", false), ("es-es", false)]);
     }

@@ -643,7 +643,8 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
 - **Dictionary forms (M12, `alst_dict::lookup_word`).** For a word, `open_term` returns its own `entries` and `forms`: the
   dictionary forms it can belong to, each with a description and its definitions. Dictionaries disagree, so one decides about
   the forms: the first in the user's order, but a bilingual one (`local_dict_dicts.target_language`) goes before a monolingual
-  one, whose labels come from translated terms. Entries that only spell the link out in words are left out. Names that
+  one, whose labels come from translated terms. Links that are no use (to the word itself, or to an idiom it stands in) are dropped
+  first: a dictionary with no others leaves the forms to the next one, but still counts for whether the word is a dictionary form itself. Entries that only spell the link out in words are left out. Names that
   differ from the word only in capitals come last and don't count. A variant without a definition shows the definition of
   the word it is a variant of.
 - **Parent (M12).** `proposedParent` is set when the word has exactly one dictionary form, isn't one itself, has no status or
@@ -658,8 +659,9 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
   perfect" is the preterite. The wording is chosen per language in the synced setting `words.formWording.<language>`,
   default `en`.
 - **Importing (M12).** Rows are read one at a time and written in transactions of 20,000, so a word can be saved during an
-  import. Until it is complete the dictionary has `building = 1` and nothing uses it. A replaced one has `building = 2` and is removed
-  in the background, also in batches. `reconcile` clears what an interruption left. `local_dict_dicts.format` is the importer's version: at start, indexes with an older one are built again from the
+  import. Until it is complete the dictionary has `building = 1` and nothing uses it. A replaced or deleted one has `building = 2`: it is out of use
+  at once and removed in the background, also in batches on a connection of its own. One import runs at a time (`BUILDING`); the lock order is
+  `BUILDING`, then the store, so nothing holds the store while an import runs. `reconcile` clears what an interruption left. `local_dict_dicts.format` is the importer's version: at start, indexes with an older one are built again from the
   stored archive, and the old index serves until then (this needs its size in free space). Without an archive the app asks
   once per device to import the file again. A new index replaces the one of the same archive, and one of the same title and
   language that has no archive, and takes over its place and whether it is enabled.

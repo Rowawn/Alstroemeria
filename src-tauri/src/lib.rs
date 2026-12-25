@@ -536,25 +536,22 @@ async fn import_dictionary(state: State<'_, AppState>, request: Request<'_>) -> 
     let info = tauri::async_runtime::spawn_blocking(move || -> Res<DictInfo> {
         let mut conn = alst_core::db::open(&path).map_err(err)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let mut info = alst_dict::import(&mut conn, &bytes, &language, now).map_err(err)?;
-        // Keep the archive and record it as a synced row so other devices can import it too (SPEC §9.6).
-        let (hash, size) = media.put_bytes(&bytes, 512 << 20).map_err(err)?;
-        let mut s = store.lock().map_err(err)?;
-        s.register_media(&hash, "application/zip", size as i64, Some(&format!("{}.zip", info.title))).map_err(err)?;
-        s.put_dictionary(&hash, &info.title, info.revision.as_deref(), &language).map_err(err)?;
-        alst_dict::set_source(&mut conn, info.id, &hash).map_err(err)?;
-        info.source_id = Some(hash);
-        alst_dict::apply_order(&conn).map_err(err)?; // a dictionary imported again takes its old place
-        std::thread::spawn(move || {
-            if let Err(e) = alst_dict::clear_replaced(&conn) {
-                eprintln!("dictionaries: {e}"); // tried again at the next start
-            }
-        });
+        let info = alst_dict::import_archive(&store, &mut conn, &media, &bytes, &language, now).map_err(err)?;
+        clear_dictionaries(path);
         Ok(info)
     })
     .await
     .map_err(err)??;
     Ok(info)
+}
+
+/// Remove the entries of replaced and deleted dictionaries in the background, on a connection of its own.
+fn clear_dictionaries(db: PathBuf) {
+    std::thread::spawn(move || {
+        if let Err(e) = alst_core::db::open(&db).map_err(alst_dict::Error::from).and_then(|conn| alst_dict::clear_replaced(&conn)) {
+            eprintln!("dictionaries: {e}"); // tried again at the next start
+        }
+    });
 }
 
 #[tauri::command(async)]
@@ -568,7 +565,9 @@ fn delete_dictionary(state: State<AppState>, id: i64) -> Res<()> {
     if let Some(source) = alst_dict::source_of(store.local_conn(), id).map_err(err)? {
         store.delete_dictionary(&source).map_err(err)?;
     }
-    alst_dict::delete(store.local_conn(), id).map_err(err)
+    alst_dict::delete(store.local_conn(), id).map_err(err)?;
+    clear_dictionaries(state.db_path.clone());
+    Ok(())
 }
 
 #[tauri::command(async)]

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { sync } from "./sync.svelte";
+  import { dictionaryImport as importing } from "./dictionary-import.svelte";
   import { api, type DictInfo, type Language } from "./api";
 
   let { languages }: { languages: Language[] } = $props();
@@ -8,7 +9,6 @@
   let dicts = $state<DictInfo[]>([]);
   let language = $state(languages[0]?.id ?? "");
   let file = $state<File | null>(null);
-  let busy = $state(false);
   let error = $state("");
 
   const refresh = async () => (dicts = await api.dictionaries());
@@ -17,16 +17,9 @@
     event.preventDefault();
     if (!file) return;
     error = "";
-    busy = true;
-    try {
-      await api.importDictionary(language, file);
+    if (await importing.run(language, file)) {
       file = null;
       (event.target as HTMLFormElement).reset();
-      await refresh();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
     }
   }
 
@@ -65,9 +58,9 @@
     (buttons[by === -1 ? 0 : 1]?.disabled ? buttons[by === -1 ? 1 : 0] : buttons[by === -1 ? 0 : 1])?.focus();
   }
 
-  let seenTick = sync.tick;
+  let seenTick = sync.tick + importing.done;
   $effect(() => {
-    const t = sync.tick;
+    const t = sync.tick + importing.done;
     if (t !== seenTick) {
       seenTick = t;
       void refresh();
@@ -135,8 +128,10 @@
     </select>
   </label>
   <input type="file" accept=".zip,application/zip" onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)} required />
-  <button class="primary" type="submit" disabled={busy || !file}>{busy ? "Importing… (large dictionaries take a while)" : "Import"}</button>
+  <button class="primary" type="submit" disabled={importing.busy || !file}>{importing.busy ? "Importing…" : "Import"}</button>
 </form>
+{#if importing.file}<p class="muted" role="status">Importing {importing.file}. A large dictionary takes a few minutes; you can use the app meanwhile.</p>{/if}
+{#if importing.error}<p class="error" role="alert">{importing.error}</p>{/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 
 <style>

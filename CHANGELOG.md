@@ -41,6 +41,10 @@ their own versions.
 - When a word was put in review on one device while another saved its parent, its card stayed behind with its history, and was never shown. It now
   joins the parent's card with every answer. Cards already left behind are repaired at start.
 - Some words listed as needing a meaning stayed there after one was typed.
+- Adding a second dictionary while one was being imported could freeze the app until the second was done. The Dictionaries tab now keeps showing
+  the import when you leave the tab and come back.
+- Deleting a large dictionary no longer blocks the app: it disappears at once and is cleared away in the background.
+- The dictionary form of a word is found in the next dictionary when the first one lists the word only under an idiom.
 - "Open in reader" on a review card goes to the sentence instead of the beginning of the text.
 - A status picked just after extending a selection could be saved for the shorter one.
 - Review cards show example sentences from your library; until now only mined ones appeared.
