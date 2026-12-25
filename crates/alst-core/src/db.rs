@@ -33,6 +33,9 @@ fn init(mut conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     migrate(&mut conn)?;
+    // Take the write lock at the start of a transaction, where the timeout above applies. A transaction that reads first
+    // and then writes fails at once if another connection (a dictionary import) has committed in between.
+    conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     Ok(conn)
 }
 
@@ -68,5 +71,28 @@ mod tests {
         }
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, MIGRATIONS.last().unwrap().0);
+    }
+
+    #[test]
+    fn saving_works_while_another_connection_writes() {
+        let path = std::env::temp_dir().join(format!("alst-busy-{}.db", crate::store::new_id()));
+        let mut store = crate::Store::open(&path).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut other = open(&path).unwrap();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let tx = other.transaction().unwrap();
+                    tx.execute("INSERT INTO local_dict_dicts (title, language, imported_at) VALUES ('d', 'es', 1)", []).unwrap();
+                    tx.commit().unwrap();
+                }
+            });
+            let saved: Vec<_> = (0..25)
+                .map(|i| store.save_term("es", "gato", "gato", 1, &crate::TermPatch { notes: Some(i.to_string()), ..Default::default() }).map(|_| ()))
+                .collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(saved.iter().all(Result::is_ok), "{:?}", saved.iter().find(|r| r.is_err()));
+        });
+        std::fs::remove_file(&path).ok();
     }
 }
