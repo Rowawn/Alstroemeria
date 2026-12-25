@@ -23,6 +23,11 @@
     list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
     grid: '<rect x="4" y="4" width="6.5" height="7"/><rect x="13.5" y="4" width="6.5" height="7"/><rect x="4" y="14" width="6.5" height="6"/><rect x="13.5" y="14" width="6.5" height="6"/>',
     box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/>',
+    play: '<path d="M7 4.5l12 7.5-12 7.5z"/>',
+    pause: '<path d="M8 5v14M16 5v14" stroke-width="3"/>',
+    previous: '<path d="M18 5.5v13L8.5 12zM6 5v14"/>',
+    next: '<path d="M6 5.5v13l9.5-6.5zM18 5v14"/>',
+    repeat: '<path d="M5 11V9a3 3 0 013-3h11M16 3l3 3-3 3M19 13v2a3 3 0 01-3 3H5M8 21l-3-3 3-3"/>',
     podcast: '<path d="M4 13a8 8 0 0116 0"/><rect x="3" y="13" width="4" height="7" rx="1.5"/><rect x="17" y="13" width="4" height="7" rx="1.5"/>',
     video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/>',
   };

@@ -56,3 +56,14 @@ button.danger, button.danger:hover:not(:disabled) { background: var(--danger, #b
 .held-word .row { flex-wrap: nowrap; }
 .held-word .suggestion { grid-column: 2; justify-self: start; text-align: left; min-height: 32px; padding: 4px 8px; font-size: 14px; }
 @media (max-width: 520px) { .held-word { grid-template-columns: 1fr; } .held-word .suggestion { grid-column: 1; } }
+/* For fingers: everything to press is 44 px high. */
+@media (max-width: 760px) {
+  button, select, input, textarea, td.acts button, .held-word .suggestion { min-height: 44px; }
+  .speaker-slot { height: 44px; }
+  label.inline { min-height: 44px; margin: 0; }
+  td input[type=checkbox] { width: 24px; }
+}
+@media (max-width: 360px) {
+  td, th { padding: 8px 3px; }
+  td.acts button { padding: 4px 6px; margin-left: 0; }
+}

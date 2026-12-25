@@ -641,6 +641,8 @@ pub struct DictionaryForm {
     pub term: String,
     /// "third-person plural preterite of hablar"
     pub description: String,
+    /// "third-person plural preterite", for beside the term. Empty if there is nothing to say but that it is a form.
+    pub relation: String,
     /// The dictionary form's own entries, in dictionary order. Empty if no enabled dictionary has it.
     pub entries: Vec<LookupResult>,
 }
@@ -698,7 +700,7 @@ pub fn lookup_word(conn: &Connection, language: &str, query: &str, table: &FormT
     }
     let mut out = WordLookup::default();
     for (term, labels) in &terms {
-        out.forms.push(DictionaryForm { term: term.to_string(), description: table.describe(wording, word, term, labels), entries: definitions(conn, language, term)? });
+        out.forms.push(DictionaryForm { term: term.to_string(), description: table.describe(wording, word, term, labels), relation: table.describe_briefly(wording, word, labels), entries: definitions(conn, language, term)? });
     }
     // Some dictionaries also spell the link out as an entry: "Participio irregular de poner."
     let restates = |f: &Found| {
@@ -1403,7 +1405,7 @@ mod tests {
         import(&mut conn, &es_en(), "es", 2).unwrap();
         let w = word(&conn, "hablaron");
         assert_eq!((w.only_form(), w.entries.len()), (Some("hablar"), 0), "the entry that spells the link out is left out");
-        assert_eq!(w.forms[0].description, "third-person plural preterite of hablar");
+        assert_eq!((w.forms[0].description.as_str(), w.forms[0].relation.as_str()), ("third-person plural preterite of hablar", "third-person plural preterite"));
         assert_eq!(w.meaning().iter().map(|e| e.glossary[0].as_str()).collect::<Vec<_>>(), ["Expresar algo con palabras.", "to talk"], "the user's order");
 
         let w = word(&conn, "casas");
@@ -1416,6 +1418,7 @@ mod tests {
         assert_eq!(w.meaning()[0].glossary, ["position"]);
 
         assert_eq!(word(&conn, "dándote").forms[0].description, "gerund of dar, with te attached");
+        assert_eq!(word(&conn, "dándote").forms[0].relation, "gerund, with te attached");
         assert_eq!(word(&conn, "dándote").only_form(), Some("dar"));
         assert_eq!(word(&conn, "dándotela").forms[0].description, "gerund of dar, with te and la attached");
         let w = word(&conn, "oblamos");

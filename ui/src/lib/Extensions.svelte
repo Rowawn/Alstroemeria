@@ -229,9 +229,9 @@
     <p class="muted small">Earlier decorators win when two set the same colour, underline or ruby text.</p>
     {#each resolved.decoratorOrder as id, i (id)}
       <div class="row">
-        <span>{i + 1}. {nameOf(id)}</span>
-        <button disabled={i === 0 || busy} onclick={() => move(id, -1)} aria-label="Move up">↑</button>
-        <button disabled={i === resolved.decoratorOrder.length - 1 || busy} onclick={() => move(id, 1)} aria-label="Move down">↓</button>
+        <span class="grow">{i + 1}. {nameOf(id)}</span>
+        <button class="icon" disabled={i === 0 || busy} onclick={() => move(id, -1)} aria-label="Move up">↑</button>
+        <button class="icon" disabled={i === resolved.decoratorOrder.length - 1 || busy} onclick={() => move(id, 1)} aria-label="Move down">↓</button>
       </div>
     {/each}
   </div>

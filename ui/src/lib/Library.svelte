@@ -244,8 +244,8 @@
         {#each SORTS as s (s.id)}<option value={s.id}>{s.title}</option>{/each}
       </select>
       {#if minePacks.length}
-        <select aria-label="Pack" bind:value={show.pack}>
-          <option value="">With and without a pack</option>
+        <select aria-label="Source" bind:value={show.pack}>
+          <option value="">All sources</option>
           <option value="none">Not from a pack</option>
           {#each minePacks as p (p.id)}<option value={p.id}>Pack: {p.title}</option>{/each}
         </select>

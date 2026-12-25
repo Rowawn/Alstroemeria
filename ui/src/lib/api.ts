@@ -183,7 +183,8 @@ export type DictResult = {
   notes?: DictNote[];
 };
 /** A dictionary form the word can be a form of, such as *hablar* for *hablaron* (SPEC §7). */
-export type DictionaryForm = { term: string; description: string; entries: DictResult[] };
+/** `description` names the term, `relation` doesn't and may be empty. */
+export type DictionaryForm = { term: string; description: string; relation: string; entries: DictResult[] };
 export type TermView = {
   key: string;
   text: string;

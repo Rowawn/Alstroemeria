@@ -98,9 +98,9 @@
   </ul>
 
   {#if plan.vocabTotal > 0}
-    <label class="row">
+    <label class="vocab">
       <input type="checkbox" bind:checked={review.seedVocab} disabled={review.phase !== "review"} />
-      Add seed vocabulary ({plan.vocabTotal} words: {plan.vocab.new} new, {plan.vocab.fill} fill empty fields, {plan.vocab.existing} already have all fields). Known words keep their status.
+      <span>Add seed vocabulary ({plan.vocabTotal} words: {plan.vocab.new} new, {plan.vocab.fill} fill empty fields, {plan.vocab.existing} already have all fields). Known words keep their status.</span>
     </label>
   {/if}
 
@@ -126,6 +126,11 @@
 </section>
 
 <style>
+  .vocab {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
   .review {
     border: 1px solid var(--border);
     border-radius: 10px;

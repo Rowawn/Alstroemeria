@@ -87,11 +87,6 @@
 
 <svelte:window onkeydown={onKey} />
 
-{#if route.now.reading}
-  <!-- On a phone the reader has no menu to hold this button. -->
-  <button class="fab" title="Commands (Ctrl/Cmd+K)" aria-label="Commands" disabled={busy} onclick={() => palette.toggle()}>⌘</button>
-{/if}
-
 {#if palette.open}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={close}>
@@ -111,23 +106,6 @@
 {/if}
 
 <style>
-  .fab {
-    display: none;
-    position: fixed;
-    right: 0.8rem;
-    bottom: 0.8rem;
-    z-index: 4; /* under the word window */
-    border-radius: 50%;
-    width: 2.4rem;
-    height: 2.4rem;
-    padding: 0;
-    opacity: 0.8;
-  }
-  @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-    .fab {
-      display: block;
-    }
-  }
   .backdrop {
     position: fixed;
     inset: 0;
@@ -154,6 +132,7 @@
   }
   .item {
     display: flex;
+    align-items: center;
     justify-content: space-between;
     width: 100%;
     gap: 1rem;

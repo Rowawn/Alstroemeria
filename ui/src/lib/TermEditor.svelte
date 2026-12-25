@@ -275,14 +275,14 @@
         {#if forms.length === 1}
           <p>
             {#if !tv.headword}Dictionary form <i lang={language.id}>{forms[0].term}</i><br />{/if}
-            <span class="muted" lang={language.formWording}>{forms[0].description}</span>
+            <span class="muted" lang={language.formWording}>{tv.headword ? forms[0].description : forms[0].relation}</span>
           </p>
         {:else if forms.length}
           <p>Could be a form of {forms.length} words. Choose the parent:</p>
           <div class="choice">
             {#each forms as f (f.term)}
               <button aria-pressed={isParent(f.term)} onclick={() => toggleParent(f.term)}>
-                <b lang={language.id}>{f.term}</b> <span class="muted" lang={language.formWording}>{f.description}</span>
+                <b lang={language.id}>{f.term}</b> <span class="muted" lang={language.formWording}>{f.relation}</span>
               </button>
             {/each}
           </div>
@@ -454,6 +454,15 @@
     padding: 0 var(--sp-3);
     border-radius: 16px;
     overflow-wrap: anywhere;
+  }
+  .chip {
+    position: relative;
+  }
+  /* Taller to the finger than to the eye. */
+  .chip::after {
+    content: "";
+    position: absolute;
+    inset: -7px 0;
   }
   .chip :global(svg) {
     width: 14px;

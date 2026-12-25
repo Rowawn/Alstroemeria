@@ -84,12 +84,12 @@
   <ul bind:this={list}>
     {#each dicts as d, i (d.id)}
       {#if d.language === language}
-      <li class="row">
+      <li>
         <span class="order">
           <button aria-label={`Move ${d.title} up`} title="Move up" disabled={neighbour(i, -1) < 0} onclick={() => move(i, -1)}>↑</button>
           <button aria-label={`Move ${d.title} down`} title="Move down" disabled={neighbour(i, 1) < 0} onclick={() => move(i, 1)}>↓</button>
         </span>
-        <label>
+        <label class="name">
           <input
             type="checkbox"
             checked={d.enabled}
@@ -100,6 +100,7 @@
           />
           <strong>{d.title}</strong>
         </label>
+        <div class="about small">
         <span class="muted">{d.entryCount.toLocaleString()} entries{#if d.metaCount} · {d.metaCount.toLocaleString()} frequency/pitch rows{/if}</span>
         {#if d.needsReimport}
           <span class="warn">Import the same file again to separate its meanings and find dictionary forms</span>
@@ -109,6 +110,7 @@
         {#if !d.rulesImported && languages.find((l) => l.id === d.language)?.scanLookup}
           <span class="warn" title="This dictionary was imported before conjugation rules were stored">Re-import to enable conjugation lookup</span>
         {/if}
+        </div>
         <button
           onclick={async () => {
             await api.deleteDictionary(d.id);
@@ -139,7 +141,33 @@
     padding: 0;
   }
   li {
-    margin-bottom: 0.4rem;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "order name delete" "order about delete";
+    column-gap: var(--sp-3);
+    align-items: center;
+    padding: var(--sp-2) 0;
+    border-top: 1px solid var(--border);
+  }
+  .order {
+    grid-area: order;
+  }
+  .name {
+    grid-area: name;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .about {
+    grid-area: about;
+  }
+  .about span {
+    display: block;
+  }
+  li > button {
+    grid-area: delete;
   }
   form {
     display: flex;
@@ -151,8 +179,14 @@
     gap: 0.2rem;
   }
   .order button {
-    min-width: 2.6rem;
-    min-height: 2.6rem;
+    width: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+  @media (max-width: 480px) {
+    li {
+      grid-template-areas: "name name name" "order about delete";
+    }
   }
   .announce {
     position: absolute;

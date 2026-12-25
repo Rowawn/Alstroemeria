@@ -43,6 +43,7 @@
 <style>
   fieldset {
     border: 0;
+    min-width: 0;
     margin: 0;
     padding: 0;
   }

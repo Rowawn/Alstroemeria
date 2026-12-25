@@ -94,6 +94,15 @@ impl FormTable {
 
     /// Describe `form` as a form of `term`. An unknown `wording` falls back to English.
     pub fn describe(&self, wording: &str, form: &str, term: &str, labels: &[String]) -> String {
+        self.say(wording, form, Some(term), labels)
+    }
+
+    /// The same without naming the term, for where it stands beside the description. Empty when the labels say nothing.
+    pub fn describe_briefly(&self, wording: &str, form: &str, labels: &[String]) -> String {
+        self.say(wording, form, None, labels)
+    }
+
+    fn say(&self, wording: &str, form: &str, term: Option<&str>, labels: &[String]) -> String {
         let Some(w) = self.wording.get(wording).or_else(|| self.wording.get("en")) else { return String::new() };
         let mut readings: Vec<Reading> = Vec::new();
         for r in labels.iter().flat_map(|l| self.readings(l)) {
@@ -107,12 +116,18 @@ impl FormTable {
                 said.push(s);
             }
         }
+        if term.is_none() && said.iter().all(|s| s.0 == w.form && s.1.is_empty()) {
+            return String::new();
+        }
         if said.is_empty() {
             said.push((w.form.clone(), String::new()));
         }
         // Readings with the same pronouns share the mention of them.
         let same = said.iter().all(|s| s.1 == said[0].1);
-        let of = |form: &str, pronouns: &str| w.of.replace("{form}", form).replace("{term}", term) + pronouns;
+        let of = |form: &str, pronouns: &str| match term {
+            Some(term) => w.of.replace("{form}", form).replace("{term}", term) + pronouns,
+            None => format!("{form}{pronouns}"),
+        };
         if same {
             of(&said.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(&w.or), &said[0].1)
         } else {

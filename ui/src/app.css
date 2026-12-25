@@ -241,3 +241,19 @@ dialog::backdrop {
     --frame-bottom: 0px;
   }
 }
+
+/* ---- For fingers: with --ctl-h, everything to press is 44 px high ---- */
+@media (max-width: 760px) {
+  label:has(> input:is([type="checkbox"], [type="radio"])) {
+    min-height: 44px;
+  }
+  /* Beside its text, however long that is. */
+  label:not(.row):has(> input:is([type="checkbox"], [type="radio"])) {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  summary {
+    padding-block: 12px !important;
+  }
+}

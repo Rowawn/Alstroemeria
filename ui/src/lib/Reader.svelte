@@ -9,10 +9,14 @@
   import { hintStyle } from "./ext/render";
   import type { ExtInfo, LookupSection, ResolvedView, Token } from "./ext/types";
   import { cancel as cancelTranscribe, jobs as transcribing, transcribe, transcribersFor } from "./ext/transcribe.svelte";
+  import Icon from "./Icon.svelte";
+  import Menu from "./Menu.svelte";
+  import Parts from "./Parts.svelte";
   import { dismiss, toast } from "./notify.svelte";
   import LangData from "./LangData.svelte";
   import { langdata, needsLangData } from "./langdata-state.svelte";
   import { keyboardCover } from "./on-screen-keyboard";
+  import { palette } from "./palette.svelte";
   import PanelHost from "./PanelHost.svelte";
   import { actionFor, allowed, findWord, focusOf, growTo, nothingFound, repeats, scrollFor, type Dir, type Kind } from "./reader-keys";
   import Shortcuts from "./Shortcuts.svelte";
@@ -90,6 +94,9 @@
   let locked = -1;
   let rate = $state(1);
   let playing = $state(false);
+  /** Where the file is and how long it is, in seconds, for the phone's own controls. */
+  let at = $state(0);
+  let length = $state(0);
   let playError = $state("");
   /** MediaError codes: 1 aborted, 2 network, 3 decode, 4 source not supported. */
   function onMediaError() {
@@ -103,6 +110,11 @@
   const cues = $derived(view?.timing?.cues ?? null);
   const groups = $derived(cues ? groupUnits(units, cues) : []);
   const idx = $derived(view?.parts.findIndex((p) => p.id === partId) ?? -1);
+
+  /** Under the title: the part, unless it is the only one, and who made the work. */
+  const about = $derived(view ? [view.parts.length > 1 ? view.parts[idx]?.title?.trim() || `Part ${idx + 1}` : "", view.work.author ?? ""].filter(Boolean).join(" · ") : "");
+  let menuAt = $state<HTMLElement | null>(null);
+  let listing = $state(false);
 
   const panels = $derived(
     (resolved?.active ?? []).flatMap((ext) => ext.contributes.panels.map((p) => ({ ext, panel: p }))),
@@ -125,6 +137,18 @@
       }
     }
     if (playing) raf = requestAnimationFrame(tick);
+  }
+
+  function playPause() {
+    if (player?.paused) void player.play().catch(() => {});
+    else player?.pause();
+  }
+
+  function onTime() {
+    if (!player) return;
+    at = player.currentTime;
+    length = Number.isFinite(player.duration) ? player.duration : 0;
+    if (playing) notePlace();
   }
 
   /** A click on the player would leave Space and the arrows with it; reached with Tab, it keeps them. */
@@ -506,8 +530,7 @@
     }
     else if (a.do === "help") help = true;
     else if (a.do === "play") {
-      if (player!.paused) void player!.play().catch(() => {});
-      else player!.pause();
+      playPause();
     } else if (focus === "field") at.blur();
     else closeWord();
   }
@@ -792,6 +815,21 @@
 />
 <svelte:document onvisibilitychange={() => document.hidden && saver.flush()} />
 {#if help}<Shortcuts onClose={() => (help = false)} />{/if}
+{#if menuAt}
+  <Menu
+    anchor={menuAt}
+    label="More"
+    items={[
+      ...panels.map(({ ext, panel }) => ({ label: panel.title, checked: showsPanel(ext, panel.id), run: () => togglePanel(ext, panel.id) })),
+      { label: "Commands", detail: "Ctrl/Cmd+K", run: () => palette.toggle() },
+      { label: "Keyboard shortcuts", detail: "?", run: () => (help = true) },
+    ]}
+    onClose={() => (menuAt = null)}
+  />
+{/if}
+{#if listing && view}
+  <Parts work={view.work} language={view.work.language} parts={view.parts} place={{ partId, finished: false, readAt: 0 }} onOpen={(id) => id !== partId && onOpen(id)} onClose={() => (listing = false)} />
+{/if}
 
 {#if error}
   <p class="error">{error}</p>
@@ -802,18 +840,24 @@
 {:else if view}
   <div class="layout" class:room class:media={!!view.media} class:paneled={!!openPanelRef} style:--keyboard={`${keyboard}px`} bind:this={layoutEl}>
     <div class="main">
-      <div class="row bar">
-        <button onclick={onBack}>← {from}</button>
-        <strong>{view.work.title}</strong>
-        <span class="muted">
-          {view.parts[idx]?.title ?? `Part ${idx + 1}`} ({idx + 1}/{view.parts.length})
-        </span>
+      <header>
+        <button class="quiet icon" aria-label="Back to {from}" title="Back to {from}" onclick={onBack}><Icon name="back" /></button>
+        <div class="names" lang={language?.id}>
+          <strong title={view.work.title}>{view.work.title}</strong>
+          {#if about}<span class="small muted" title={about}>{about}</span>{/if}
+        </div>
         {#each panels as { ext, panel } (ext.id + panel.id)}
-          <button
-            aria-pressed={showsPanel(ext, panel.id)} onclick={() => togglePanel(ext, panel.id)}>{panel.title}</button>
+          <button class="quiet small beside" aria-pressed={showsPanel(ext, panel.id)} onclick={() => togglePanel(ext, panel.id)}>{panel.title}</button>
         {/each}
-        <button class="keys" title="Keyboard shortcuts (?)" onclick={() => (help = true)}>⌨ Shortcuts</button>
-      </div>
+        {#if view.parts.length > 1}
+          <div class="parts" role="group" aria-label="Parts">
+            <button class="quiet icon" aria-label="Previous part" title="Previous part" disabled={idx <= 0} onclick={() => onOpen(view!.parts[idx - 1].id)}><Icon name="back" /></button>
+            <button class="quiet small count" aria-haspopup="dialog" title="All parts" onclick={() => (listing = true)}>{idx + 1} of {view.parts.length}</button>
+            <button class="quiet icon next" aria-label="Next part" title="Next part" disabled={idx >= view.parts.length - 1} onclick={() => onOpen(view!.parts[idx + 1].id)}><Icon name="back" /></button>
+          </div>
+        {/if}
+        <button class="quiet icon" aria-haspopup="menu" aria-label="More" onclick={(e) => (menuAt = e.currentTarget)}><Icon name="more" /></button>
+      </header>
 
       {#snippet unitView(u: Unit, i: number)}{#if u.isWord}{@const h = hints[i]}<span
             class={`w s${u.status}`}
@@ -827,7 +871,7 @@
           >{:else}<span class="nw" data-i={i}>{u.text}</span>{/if}{/snippet}
 
       {#if view.media}
-        <div class="player" bind:this={playerEl}>
+        <div class="player" class:film={view.media.video && view.media.present} bind:this={playerEl}>
           {#if !view.media.present}
             <p class="error">
               {view.media.onDevice ? `On ${view.media.onDevice}, not downloaded.` : "This file is on another paired device and hasn't been downloaded here."}
@@ -847,7 +891,8 @@
                 onplay={onPlay}
                 onpause={onPause}
                 onended={onEnded}
-                ontimeupdate={() => playing && notePlace()}
+                ontimeupdate={onTime}
+                ondurationchange={onTime}
                 onseeked={tick}
                 onloadedmetadata={onLoaded}
                 onerror={onMediaError}
@@ -863,26 +908,41 @@
                 onplay={onPlay}
                 onpause={onPause}
                 onended={onEnded}
-                ontimeupdate={() => playing && notePlace()}
+                ontimeupdate={onTime}
+                ondurationchange={onTime}
                 onseeked={tick}
                 onloadedmetadata={onLoaded}
                 onerror={onMediaError}
               ></audio>
             {/if}
-            {#if playError}<p class="error">{playError}</p>{/if}
-            {#if cues}
-              <div class="row controls">
-                <button onclick={() => step(-1)} aria-label="Previous sentence" disabled={cues.length < 2}>⏮</button>
-                <button onclick={() => step(1)} aria-label="Next sentence" disabled={cues.length < 2}>⏭</button>
-                <button aria-pressed={repeat} onclick={toggleRepeat}>↻ Repeat<span class="long"> sentence</span></button>
-                <label class="row">
-                  <span class="long">Speed</span>
-                  <select aria-label="Speed" bind:value={rate}>
-                    {#each [0.5, 0.75, 1, 1.25, 1.5] as r}<option value={r}>{r}×</option>{/each}
-                  </select>
-                </label>
-              </div>
+            <!-- In a wide window the file's own controls are beside these. On a phone there are only these, to leave room for the text. -->
+            <div class="controls" class:uncued={!cues}>
+              {#if cues}<button class="icon" onclick={() => step(-1)} aria-label="Previous sentence" title="Previous sentence" disabled={cues.length < 2}><Icon name="previous" /></button>{/if}
+              <button class="icon phone" aria-label={playing ? "Pause" : "Play"} onclick={playPause}><Icon name={playing ? "pause" : "play"} /></button>
+              {#if cues}
+                <button class="icon" onclick={() => step(1)} aria-label="Next sentence" title="Next sentence" disabled={cues.length < 2}><Icon name="next" /></button>
+                <button class="icon" aria-label="Repeat the sentence" title="Repeat the sentence" aria-pressed={repeat} onclick={toggleRepeat}><Icon name="repeat" /></button>
+              {/if}
+              <select aria-label="Speed" title="Speed" bind:value={rate}>
+                {#each [0.5, 0.75, 1, 1.25, 1.5] as r}<option value={r}>{r}×</option>{/each}
+              </select>
+              {#if !view.media.video}<span class="phone small muted time">{clock(at * 1000)}</span>{/if}
+            </div>
+            {#if !view.media.video}
+              <input
+                class="phone seek"
+                type="range"
+                aria-label="Position"
+                aria-valuetext="{clock(at * 1000)} of {clock(length * 1000)}"
+                min="0"
+                max={length || 1}
+                step="0.1"
+                value={at}
+                oninput={(e) => player && (player.currentTime = +e.currentTarget.value)}
+                onpointerup={(e) => e.currentTarget.blur()}
+              />
             {/if}
+            {#if playError}<p class="error">{playError}</p>{/if}
           {/if}
         </div>
       {/if}
@@ -1045,23 +1105,88 @@
   .text:lang(ko) {
     word-break: keep-all;
   }
+  header {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: calc(-1 * var(--sp-3)) 0 0 calc(-1 * var(--sp-2));
+    padding-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--border);
+  }
+  .names {
+    flex: 1;
+    min-width: 0;
+    margin: 0 var(--sp-2);
+  }
+  .names > * {
+    display: block;
+    line-height: 20px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .parts {
+    display: flex;
+    align-items: center;
+    flex: none;
+  }
+  .count {
+    padding: 0 var(--sp-1);
+    white-space: nowrap;
+  }
+  .next :global(svg) {
+    transform: scaleX(-1);
+  }
   .player {
     position: sticky;
     top: var(--frame-top);
     z-index: 4;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
     background: var(--bg);
-    padding: 0.4rem 0;
+    padding: var(--sp-2) 0;
     border-bottom: 1px solid var(--border);
   }
-  .player audio,
+  .player audio {
+    flex: 1 1 16rem;
+    height: 40px;
+  }
+  /* A video and its buttons side by side. */
+  .film:not(:has(.error)) {
+    flex-wrap: nowrap;
+  }
   .player video {
-    width: 100%;
-    /* Beside the word window there are still some lines of text to read. */
-    max-height: clamp(120px, calc(100dvh - var(--frame-top) - var(--word-h) - 220px), 40dvh);
+    flex: 1 1 0;
+    min-width: 0;
+    background: #000;
+    /* With the word window open there are still some lines of text to read. */
+    max-height: clamp(110px, calc(100dvh - var(--frame-top) - var(--word-h) - 220px), 40dvh);
+  }
+  .film:has(.error) video {
+    flex-basis: 100%;
+  }
+  .film .controls {
+    flex: 0 0 116px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .player p {
+    flex-basis: 100%;
+    margin: 0;
   }
   .controls {
-    margin-top: 0.3rem;
-    flex-wrap: wrap;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .controls select {
+    padding: 0 var(--sp-1);
+  }
+  .phone,
+  .uncued {
+    display: none;
   }
   .text.cued {
     white-space: normal;
@@ -1091,12 +1216,37 @@
     flex: 1;
   }
   @media (max-width: 40rem) {
-    /* The sentence keeps the line; its buttons go below it. */
+    /* The sentence has the whole width; its buttons share a line above it. */
     .cue {
       flex-wrap: wrap;
+      align-items: center;
+      gap: 0 var(--sp-1);
+      padding: 0 var(--sp-2) var(--sp-2);
     }
     .ctext {
-      flex-basis: 65%;
+      order: 1;
+      flex-basis: 100%;
+    }
+    .cue-play,
+    .cue-action {
+      position: relative;
+      min-width: 0;
+      margin: 0;
+      padding: 0 var(--sp-2);
+      border: 0;
+      background: none;
+      color: var(--muted);
+      font-size: var(--t-xs);
+    }
+    .cue-play {
+      margin-left: calc(-1 * var(--sp-2));
+    }
+    /* Taller to the finger than to the eye. */
+    .cue-play::after,
+    .cue-action::after {
+      content: "";
+      position: absolute;
+      inset: -6px 0;
     }
   }
   .w {
@@ -1135,9 +1285,12 @@
   .bar {
     justify-content: space-between;
   }
-  /* No keyboard to speak of. */
-  @media (max-width: 899px), (hover: none) {
-    .keys {
+  /* Where the window is narrow the panels are only in the menu. */
+  .beside {
+    flex: none;
+  }
+  @media (max-width: 899px) {
+    .beside {
       display: none;
     }
   }
@@ -1211,9 +1364,52 @@
   }
   /* A sheet from the bottom edge that leaves the word in sight, above the on-screen keyboard. */
   @media (max-width: 760px) {
-    /* The player's buttons on one line. */
-    .controls .long {
+    header {
+      margin: 0 calc(-1 * var(--sp-3)) 0 calc(-1 * var(--sp-3));
+      padding: 0;
+    }
+    .names {
+      margin: 0;
+    }
+    .count {
+      min-width: 44px;
+      font-size: var(--t-xs);
+      padding: 0;
+    }
+    /* The app's own small controls in place of the browser's large ones; a video lies beside them. */
+    .player {
+      gap: 0 var(--sp-2);
+      padding: var(--sp-1) 0;
+    }
+    .player audio {
       display: none;
+    }
+    .controls.uncued,
+    .controls {
+      display: flex;
+      flex: 1;
+    }
+    button.phone {
+      display: inline-grid;
+    }
+    span.phone {
+      display: block;
+      margin-left: auto;
+    }
+    .seek {
+      display: block;
+      flex: 1 0 100%;
+      height: 28px;
+      min-height: 0;
+      margin: 0;
+      padding: 0;
+      accent-color: var(--accent);
+    }
+    .film video {
+      max-height: 96px;
+    }
+    .film .controls {
+      flex: 0 0 140px;
     }
     .layout {
       --word-h: calc((100dvh - var(--keyboard, 0px)) * 0.54);
@@ -1231,6 +1427,12 @@
     }
     .editor {
       padding: 0;
+    }
+  }
+  /* The title needs the room; the count opens the list of parts. */
+  @media (max-width: 370px) {
+    .parts .icon {
+      display: none;
     }
   }
 </style>

@@ -89,7 +89,7 @@ from the reader leads to where it was opened. Changing it goes through `route.op
 the screens of extensions that have no place of their own.
 
 **Look.** All colours, spacing, type sizes and corners are custom properties in `ui/src/theme.css`, light and dark by the system's setting;
-shared controls (buttons, fields, `.box`, `.row`) are in `ui/src/app.css`. Screens use those names and no values of their own, so a new
+shared controls (buttons, fields, dialogs, `.box`, `.row`) are in `ui/src/app.css`; `Dialog.svelte` and `Menu.svelte` are the window and the small menu. Screens use those names and no values of their own, so a new
 look does not touch their logic. `--frame-top/left/bottom` say how much of the window the menu covers, for anything sticky or fixed.
 
 | Names | For |
@@ -99,6 +99,9 @@ look does not touch their logic. `--frame-top/left/bottom` say how much of the w
 | `--ok`, `--warn`, `--danger`, `--on-danger`, `--shade`, `--shadow` | states, and what lies behind and under a dialog |
 | `--s0`…`--s5`, `--role-*`, `--c-*` | word statuses, render hints (§6.9.6.1), covers |
 | `--sp-1`…`--sp-6`, `--t-xs`…`--t-xl`, `--r-ctl`, `--r-box`, `--ctl-h`, `--ui`, `--read` | spacing, type sizes, corners, height of a control, fonts |
+
+**Small windows.** Every screen works from 320 px wide without sideways scrolling. At 760 px or narrower, what can be pressed is 44 px high (`--ctl-h`; a checkbox with
+its label; small-looking buttons have a larger invisible area). Only the status buttons are narrower than that, as seven share a row.
 
 ### 3.2 Home and today's plan (M12)
 
@@ -743,7 +746,7 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
   parent in between. An open word is read again after `sync://applied` and after `alst:terms-changed` (an extension's host call wrote a term
   or a parent link; not emitted for the window's own saves). Edited fields and the one with the cursor keep their text; a newer value skipped
   because of the cursor appears when it leaves. What an unanswered save touched is sent again by the next one.
-- **Form descriptions (M12, `alst_dict::FormTable`)** are the app's own wording ("third-person plural preterite of hablar"),
+- **Form descriptions (M12, `alst_dict::FormTable`)** are the app's own wording ("third-person plural preterite of hablar"; beside the term itself without "of hablar"),
   made from the dictionary's labels as sets of tags. A table (JSON) lists `replace` (tag sets to rewrite: synonyms, noise,
   labels that can't be right), `together` (tags that can hold at once, so labels differing only in them merge), `attached`
   (pronouns by tags) and `wording`: per language code, the phrases for tag sets in the order they are said. The core has a
@@ -862,7 +865,12 @@ the other dictionaries collapsed. At 760 px or narrower it is a sheet of one col
   says what part of the window shows text; the sentence being played is kept inside it too.
 - **On-screen keyboard.** Where it covers the page instead of shortening it (`on-screen-keyboard.ts`), the sheet sits on top of it and
   gets lower; the field and the word are brought into view again.
-- **Player.** It stays at the top. A video gets no taller than leaves some lines of text above the window; with a player the sheet is lower.
+- **Header.** One strip: back, title with part and author below, extension panels, "3 of 24" between arrows (it opens the list of parts, §3.3) and
+  a "…" menu (panels, commands, shortcuts). It scrolls away with the text. Below 900 px the panels are only in the menu, at 370 px or
+  narrower the arrows go.
+- **Player.** It stays at the top. Audio has its buttons beside it, a video too. A video gets no taller than leaves some lines of text above the window;
+  with a player the sheet is lower. At 760 px or narrower the app's own small controls (play, position, sentence, repeat, speed) replace the
+  browser's audio player, and a sentence's buttons share a line above it.
 - **Extension panels** stand to the right of the text, above the window's place, so a word opens without changing them. Under 900 px a
   panel takes the word window's place: the one opened last is in front, and closing it shows the other.
 - **Long parts.** The text is `$state.raw`, and the selection is marked on its own elements by an effect, so opening a word costs the same

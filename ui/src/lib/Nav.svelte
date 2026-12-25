@@ -146,6 +146,7 @@
     background: var(--warn);
   }
   .commands {
+    min-width: var(--ctl-h);
     color: var(--muted);
   }
   @keyframes pulse {

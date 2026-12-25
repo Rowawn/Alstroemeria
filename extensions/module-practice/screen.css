@@ -43,3 +43,4 @@ table { border-collapse: collapse; width: 100%; }
 td { padding: 8px 6px; border-bottom: 1px solid var(--border, #ddd); }
 td.n { text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 480px) { .scores { gap: 6px; } .cue { font-size: 1.2em; } }
+@media (max-width: 760px) { label.inline { min-height: 44px; margin: 0; } }
