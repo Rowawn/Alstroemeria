@@ -33,6 +33,8 @@ pub struct PlanItem {
     pub minutes: Option<f64>,
     pub transcript: Option<bool>,
     pub status: Status,
+    /// The user had it and deleted it: offered again, but not by itself.
+    pub deleted: bool,
     /// Whether the review screen starts with this item checked.
     pub checked: bool,
 }
@@ -109,6 +111,7 @@ fn status_of(it: &Item, done: &std::collections::HashSet<String>, caps: Caps) ->
 pub fn plan(pack: &Pack, store: &Store, lang: Option<&LanguageDef>, caps: Caps) -> Result<Plan> {
     let m = &pack.manifest;
     let done = store.imported_pack_items(&m.id)?;
+    let deleted = store.deleted_pack_items(&m.id)?;
     let items = m
         .items
         .iter()
@@ -130,7 +133,8 @@ pub fn plan(pack: &Pack, store: &Store, lang: Option<&LanguageDef>, caps: Caps) 
                 minutes: it.estimate.as_ref().and_then(|e| e.minutes),
                 transcript: it.estimate.as_ref().and_then(|e| e.transcript),
                 status,
-                checked: status == Status::Ready,
+                deleted: deleted.contains(&it.id),
+                checked: status == Status::Ready && !deleted.contains(&it.id),
             }
         })
         .collect();

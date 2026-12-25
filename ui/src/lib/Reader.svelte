@@ -195,7 +195,7 @@
       if (id) {
         langdataId = id;
         langdata.start();
-      } else error = String(e);
+      } else error = String(e).startsWith("no part ") ? "This item is no longer in your library." : String(e);
       return;
     }
     langdataId = "";

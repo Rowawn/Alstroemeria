@@ -4,7 +4,7 @@ import { Review, selectable } from "./pack-review.svelte";
 
 const item = (id: string, status: PackPlanItem["status"]): PackPlanItem => ({
   id, kind: "article", title: id, tags: [], how: "fetch/article", domain: "example.com", license: null, attribution: null,
-  words: null, minutes: null, transcript: null, status, checked: status === "ready",
+  words: null, minutes: null, transcript: null, status, deleted: false, checked: status === "ready",
 });
 const plan = (items: PackPlanItem[], over: Partial<PackPlan> = {}): PackPlan => ({
   id: "p", title: "T", language: "es", topic: null, level: "B1", description: null, createdBy: null, createdAt: null,

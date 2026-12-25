@@ -42,8 +42,11 @@ fn wants(media: Option<&MediaDir>, store: &Mutex<Store>, peer_site: &str, peer_h
     let policy = peers::peer_by_site(&s, peer_site)?.map(|p| p.media_policy).unwrap_or_default();
     let mut always: HashSet<String> = s.dictionaries()?.into_iter().map(|d| d.media_hash).collect();
     always.extend(s.extension_packages()?.into_iter().map(|e| e.media_hash));
+    // Files of deleted works: a peer that hasn't cleaned up yet must not hand them back (SPEC §8.1).
+    let released = s.released_media(None)?;
     Ok(s.media_list()?
         .into_iter()
+        .filter(|r| !released.contains(&r.id))
         .filter(|r| peer_have.contains(&r.id) && !media.exists(&r.id))
         .filter(|r| always.contains(&r.id) || r.mime == LANGDATA_MIME || policy.allows(&r.mime, r.size))
         .map(|r| r.id)

@@ -135,6 +135,8 @@ pub struct Example {
     pub start: usize,
     pub end: usize,
     pub mined: bool,
+    /// The part it came from is still in the library. A mined sentence outlives its work (SPEC §4.5).
+    pub open: bool,
     pub work_id: Option<String>,
     pub source: Option<String>,
     pub media_hash: Option<String>,
@@ -312,6 +314,7 @@ fn ranked(store: &Store, concept_id: &str) -> Result<Vec<(Example, f64)>> {
             Example {
                 text,
                 target: None,
+                open: store.get_part(&part_id).is_ok(),
                 part_id,
                 start: src["start"].as_u64().unwrap_or(0) as usize,
                 end: src["end"].as_u64().unwrap_or(0) as usize,
@@ -327,7 +330,7 @@ fn ranked(store: &Store, concept_id: &str) -> Result<Vec<(Example, f64)>> {
     let mut stmt = store.read_conn().prepare(
         "SELECT p.part_id, p.start, p.end, p.score, pt.text, pt.work_id, pt.media_hash, pt.timing, w.title
          FROM local_example_pool p JOIN parts pt ON pt.id = p.part_id AND pt.deleted = 0
-         JOIN works w ON w.id = pt.work_id WHERE p.concept_id = ?1 ORDER BY p.score DESC, p.part_id, p.start",
+         JOIN works w ON w.id = pt.work_id AND w.deleted = 0 WHERE p.concept_id = ?1 ORDER BY p.score DESC, p.part_id, p.start",
     )?;
     let rows = stmt.query_map([concept_id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, f64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, String>(8)?))
@@ -343,6 +346,7 @@ fn ranked(store: &Store, concept_id: &str) -> Result<Vec<(Example, f64)>> {
                 start: s,
                 end: e,
                 mined: false,
+                open: true,
                 work_id: Some(work_id),
                 source: Some(title),
                 cue: timing.as_deref().and_then(|t| cue_at(t, s)),

@@ -144,6 +144,20 @@ and another edits its translation at the same time, both edits survive.
 **HLC:** 64-bit value: 48 bits of wall-clock ms + 16-bit logical counter; ties broken by
 `site_id` (a random 128-bit id generated on first launch, stored in `local_settings`).
 
+### 4.5 Renaming and deleting a work (M12)
+
+`rename_work` writes `works.title`. `delete_work` tombstones **only the `works` row**; a part is live when its own row and its
+work's row are, and every query that reads parts checks both. So a delete is one change that applies as a whole. It wins over
+whatever another device did to the work meanwhile (a rename, a transcript, reading): those touch other columns or parts, and none of
+them writes `works.deleted`. There is no undo; importing the source again makes a new work.
+
+What merely came from a work stays: terms, cards, notes, reviews, events and recordings. A mined sentence card has its sentence in
+its own fields and keeps its audio clip (§8.1), but no longer offers "Open in reader". A sentence from the example pool is
+no longer shown once its work is gone; the card picks another. The row and its text stay in the database, as for every tombstone.
+
+The confirmation (`work_deletion`) says which files go and how large they are. An item deleted from a pack is offered again when the pack
+is opened, but unticked (`PlanItem.deleted`).
+
 ## 5. Text pipeline
 
 ### 5.1 Flow
@@ -660,6 +674,11 @@ deduplicated and sync-friendly. The synced `media` row (`id` = hash, `mime`, `si
 - **Playback** uses the `alstmedia://` protocol (`http://alstmedia.localhost/<hash>` on Windows/Android) with `Range`
   support, and `media-src` in the CSP. A request is answered with at most 8 MiB, so a plain GET of a big file is still
   bounded. The UI builds URLs with `convertFileSrc(hash, "alstmedia")`.
+- **Files of deleted works** (`released_media`): a file that a deleted work or replaced part had, and that no live part, dictionary,
+  extension package, note, note media or extension data names, is deleted from this device: after a delete, after a sync and at start. Each device
+  decides this for itself from the synced rows. The `media` row is **not** tombstoned, since another device may just have imported the
+  same file. A sync never fetches a released file, so a device that hasn't cleaned up can't hand it back. Files written in the last 10 minutes are
+  left for a later pass, because an import stores the file before the work. A file no part ever had is never touched.
 - A media row whose file is absent on this device (future sync, §9) is reported to the reader as `present: false`.
 - Accepted types: whatever the webview can play. The import accepts common audio/video extensions (mp3, m4a, aac, ogg, opus,
   wav, flac, mp4, m4v, webm, mov, mkv) and shows an error in the player when the platform can't decode the file.

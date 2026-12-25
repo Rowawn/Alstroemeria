@@ -17,7 +17,7 @@ export function statusLabel(i: PackPlanItem): string {
     case "license-warning":
       return `Licence ${i.license ?? "unknown"} is not on the list for embedded text`;
     default:
-      return "";
+      return i.deleted ? "You deleted this. Tick it to add it again" : "";
   }
 }
 

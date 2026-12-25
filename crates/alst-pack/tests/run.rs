@@ -204,6 +204,12 @@ fn reimporting_skips_existing_items_and_a_new_version_adds_only_new_ones() {
     assert_eq!((r.imported.len(), r.skipped.len()), (1, 2));
     assert_eq!(ctx.store.lock().unwrap().list_works().unwrap().len(), 3);
     assert_eq!(ctx.store.lock().unwrap().packs().unwrap().len(), 1);
+    // A deleted item is offered again, but not ticked.
+    let mut store = ctx.store.lock().unwrap();
+    store.delete_work(&r.imported[0].1).unwrap();
+    let pl = plan(&v2, &store, Some(&ctx.lang), Caps { youtube: true }).unwrap();
+    let it = pl.items.iter().find(|i| i.id == r.imported[0].0).unwrap();
+    assert_eq!((it.status, it.deleted, it.checked), (Status::Ready, true, false));
 }
 
 #[test]

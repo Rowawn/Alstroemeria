@@ -13,6 +13,32 @@ use tauri::{Manager, State, UriSchemeContext, Wry};
 /// Largest slice answered to one `alstmedia://` request, so a plain GET of a big file can't fill memory.
 const MAX_SLICE: u64 = 8 << 20;
 
+// ---- files of deleted works (SPEC §8.1) --------------------------------------------------------
+
+/// An import stores its file before the work that uses it; no import takes longer between the two.
+const JUST_IMPORTED: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Delete the media files that only deleted works used. The store stays locked, so no work can start using one meanwhile.
+pub fn free_released(state: &AppState) {
+    let Ok(store) = state.store() else { return };
+    match store.released_media(None) {
+        Ok(released) => {
+            state.media.free(&released, JUST_IMPORTED);
+        }
+        Err(e) => eprintln!("media: {e}"),
+    }
+}
+
+/// At start, in the background: files a delete had to leave, such as one just imported or still being played.
+pub fn free_released_soon(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(state) = app.try_state::<AppState>() {
+            free_released(&state);
+        }
+    });
+}
+
 // ---- upload and import -----------------------------------------------------------------------
 
 #[tauri::command]

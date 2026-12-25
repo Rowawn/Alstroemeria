@@ -74,7 +74,7 @@ pub fn render_concept(cc: &ConceptCard, deck: &str) -> Rendered {
         if let (Some(h), Some((s, t))) = (&e.media_hash, e.cue) {
             fields[6].1 = format!("[sound:alstclip:{h}:{s}:{t}]");
         }
-        if !e.part_id.starts_with("note:") {
+        if e.open {
             fields[7].1 = format!("<a class=\"alst-open\" href=\"#\" data-part=\"{}\" data-start=\"{}\">Open in reader</a>", escape(&e.part_id), e.start);
         }
     }

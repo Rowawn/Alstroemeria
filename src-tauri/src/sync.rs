@@ -260,6 +260,7 @@ pub fn refresh_dictionaries(app: &AppHandle) {
 /// Import dictionaries and install extensions whose archives have arrived (SPEC §9.6).
 fn reconcile(ctx: &Arc<SyncCtx>) {
     let Some(state) = ctx.state() else { return };
+    crate::media::free_released(&state);
     let (dicts, deleted_dicts, pkgs, deleted_pkgs) = {
         let Ok(s) = state.store() else { return };
         (

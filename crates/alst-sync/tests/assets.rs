@@ -152,3 +152,34 @@ fn language_data_packages_ignore_the_media_policy() {
     b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
     assert!(b.media.exists(&pkg));
 }
+
+#[test]
+fn a_file_freed_with_its_work_is_not_fetched_again_from_a_device_that_still_has_it() {
+    let (a, b) = (dev("Mac"), dev("Laptop"));
+    pair(&a, &b);
+    let audio = a.add(b"a song", "audio/mpeg");
+    let work = {
+        let mut w = alst_core::NewWork::text("es", "Canción", "la la");
+        w.parts[0].media_hash = Some(audio.clone());
+        a.store.lock().unwrap().create_work(w).unwrap()
+    };
+    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    assert!(b.media.exists(&audio));
+
+    b.store.lock().unwrap().delete_work(&work.id).unwrap();
+    b.media.free(&b.store.lock().unwrap().released_media(None).unwrap(), Duration::ZERO);
+    assert!(!b.media.exists(&audio));
+    // Both directions, twice: the first session tells the Mac about the delete while it still has the file.
+    a.svc.sync_with(&b.site(), &[b.addr()]).unwrap();
+    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    assert!(a.media.exists(&audio) && !b.media.exists(&audio));
+    a.media.free(&a.store.lock().unwrap().released_media(None).unwrap(), Duration::ZERO);
+    assert!(!a.media.exists(&audio));
+    // The Mac adds the song again: it is wanted again.
+    a.add(b"a song", "audio/mpeg");
+    let mut w = alst_core::NewWork::text("es", "Canción", "la la");
+    w.parts[0].media_hash = Some(audio.clone());
+    a.store.lock().unwrap().create_work(w).unwrap();
+    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    assert!(b.media.exists(&audio));
+}

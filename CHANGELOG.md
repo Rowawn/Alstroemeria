@@ -7,6 +7,8 @@ their own versions.
 ## [Unreleased]
 
 ### Added
+- Library items can be renamed and deleted, on all your devices. Before deleting, the app says what goes (the text, and the audio or video
+  if nothing else uses it) and what stays (your words, cards, reviews and history).
 - Keyboard shortcuts in the reader: arrows move between words and, with Shift, select a phrase; N and L go to the next new word or word
   being learned; 1-5, K and X set the status; E edits the translation; Space plays and pauses; Esc closes the word. Press ? or
   "Shortcuts" for the list.

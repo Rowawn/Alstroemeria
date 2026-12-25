@@ -9,7 +9,7 @@ pub mod store;
 pub mod sync;
 pub mod update;
 
-pub use store::{DictionaryRow, EventRow, ExtPackageRow, ExtStateRow, LibraryPart, LibraryPartInfo, LibraryWork, MediaRow, NewPart, NewWork, PackRow, Part, PartInfo, RecordingRow, STATUSES, SeedCounts, SeedTerm, Store, Term, TermPatch, TermRef, TermStateRow, TranscriptPart, Work, WorkPack};
+pub use store::{DictionaryRow, EventRow, ExtPackageRow, ExtStateRow, LibraryPart, LibraryPartInfo, LibraryWork, MediaRow, NewPart, NewWork, PackRow, Part, PartInfo, RecordingRow, STATUSES, SeedCounts, SeedTerm, Store, Term, TermPatch, TermRef, TermStateRow, TranscriptPart, Work, WorkDeletion, WorkPack};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

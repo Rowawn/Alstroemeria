@@ -10,6 +10,7 @@
   import MediaImport from "./MediaImport.svelte";
   import PackReview from "./PackReview.svelte";
   import Podcast from "./Podcast.svelte";
+  import WorkDialog from "./WorkDialog.svelte";
   import YouTube from "./YouTube.svelte";
   import { jobs as transcribing } from "./ext/transcribe.svelte";
 
@@ -17,6 +18,7 @@
 
   let works = $state<Work[]>([]);
   let expanded = $state<string | null>(null);
+  let changing = $state<{ work: Work; action: "rename" | "delete" } | null>(null);
   let parts = $state<PartInfo[]>([]);
 
   let tab = $state<"text" | "epub" | "url" | "media" | "podcast" | "youtube">("text");
@@ -146,6 +148,10 @@
   });
 </script>
 
+{#if changing}
+  <WorkDialog {...changing} onDone={refresh} onClose={() => (changing = null)} />
+{/if}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="drop" class:dragging ondragover={(e) => { e.preventDefault(); dragging = true; }} ondragleave={() => (dragging = false)} ondrop={onDrop}>
 <div class="row head">
@@ -197,12 +203,16 @@
   <ul class="works">
     {#each shown as w (w.id)}
       <li>
+        <div class="item">
         <button class="work" onclick={() => open(w)}>
           <strong>{w.title}</strong>
           <span class="muted">
             {w.language} · {w.kind}{w.author ? ` · ${w.author}` : ""}{w.partCount > 1 ? ` · ${w.partCount} parts` : ""}{#if Object.values(transcribing).some((j) => j.workId === w.id)}<span class="tag"> · transcribing…</span>{/if}
           </span>
         </button>
+        <button aria-label={`Rename ${w.title}`} onclick={() => (changing = { work: w, action: "rename" })}>Rename</button>
+        <button aria-label={`Delete ${w.title}`} onclick={() => (changing = { work: w, action: "delete" })}>Delete</button>
+        </div>
         {#if expanded === w.id}
           <ol class="parts">
             {#each parts as p (p.id)}
@@ -305,13 +315,20 @@
   .parts {
     padding-left: 1.5rem;
   }
+  .item {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+    margin-bottom: 0.4rem;
+  }
   .work {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     text-align: left;
-    margin-bottom: 0.4rem;
+    overflow-wrap: anywhere;
   }
   form {
     display: flex;

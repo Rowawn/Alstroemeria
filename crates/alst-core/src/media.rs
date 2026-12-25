@@ -4,9 +4,11 @@
 
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone)]
 pub struct MediaDir {
@@ -144,7 +146,23 @@ impl MediaDir {
             fs::create_dir_all(dest.parent().expect("has parent")).map_err(io)?;
             fs::rename(tmp, &dest).map_err(io)?;
         }
+        // Someone needs this file now, whatever its date says (yt-dlp sets the video's): see `free`.
+        let _ = File::options().append(true).open(&dest).and_then(|f| f.set_modified(SystemTime::now()));
         Ok((hash, size))
+    }
+
+    /// Delete the files that `released` names ([`crate::Store::released_media`]); returns how many bytes that freed. A file
+    /// written in the last `grace` stays: an import stores its file first and the work that uses it a moment later.
+    pub fn free(&self, released: &HashSet<String>, grace: Duration) -> u64 {
+        let mut freed = 0;
+        for path in released.iter().filter_map(|h| self.path(h)) {
+            let Ok(meta) = fs::metadata(&path) else { continue };
+            let settled = meta.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= grace));
+            if settled && fs::remove_file(&path).is_ok() {
+                freed += meta.len();
+            }
+        }
+        freed
     }
 
     /// Read up to `len` bytes from `start`. Returns the bytes and the file's total size.

@@ -4,6 +4,7 @@
 use crate::{Error, Result, hlc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Value};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::Path;
 
 pub struct Store {
@@ -182,6 +183,18 @@ pub struct Part {
     pub word_count: i64,
     pub media_hash: Option<String>,
     pub timing: Option<String>,
+}
+
+/// What deleting a work removes, for the confirmation (SPEC §4.5).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkDeletion {
+    pub title: String,
+    pub parts: usize,
+    /// Media files that nothing else uses.
+    pub media: Vec<MediaRow>,
+    /// How many of its media files stay, because a card or another work uses them.
+    pub media_kept: usize,
 }
 
 /// A row of the `media` table (SPEC §8).
@@ -533,6 +546,87 @@ impl Store {
         Ok(())
     }
 
+    /// Give a work another title. Nothing is written when it already has it.
+    pub fn rename_work(&mut self, id: &str, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::Invalid("title is required".into()));
+        }
+        if self.live_title(id)? == title {
+            return Ok(());
+        }
+        self.update_work(id, WorkCol::Title, title.to_string().into())
+    }
+
+    /// Delete a work (SPEC §4.5): only its own row is tombstoned, and a part counts as gone when its work is. So the delete
+    /// is one change that wins or loses as a whole against another device, and parts written there meanwhile go with it.
+    /// Terms, cards, reviews and events are left alone. Returns false when the work was already gone.
+    pub fn delete_work(&mut self, id: &str) -> Result<bool> {
+        self.tombstone("works", id)
+    }
+
+    fn live_title(&self, id: &str) -> Result<String> {
+        self.conn
+            .query_row("SELECT title FROM works WHERE id = ?1 AND deleted = 0", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::Invalid(format!("no work {id}")))
+    }
+
+    /// Media files that belonged to deleted works or replaced parts and that nothing uses any more (SPEC §8.1): this device
+    /// may delete them, and must not fetch them. `also` is a work to treat as deleted, to say beforehand what would go.
+    /// A file that no part ever had is never in here, because this can't know what it is for.
+    pub fn released_media(&self, also: Option<&str>) -> Result<HashSet<String>> {
+        let mut gone: HashSet<String> = HashSet::new();
+        let mut used: HashSet<String> = HashSet::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT p.media_hash, p.deleted = 1 OR COALESCE(w.deleted, 0) = 1 OR p.work_id IS ?1
+             FROM parts p LEFT JOIN works w ON w.id = p.work_id WHERE p.media_hash IS NOT NULL",
+        )?;
+        for row in stmt.query_map([also], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
+            let (hash, dead) = row?;
+            if dead { &mut gone } else { &mut used }.insert(hash);
+        }
+        gone.retain(|h| !used.contains(h));
+        if gone.is_empty() {
+            return Ok(gone);
+        }
+        // Whatever else names a file keeps it: a mined card plays its clip from the work's audio (`notes.source`).
+        for sql in [
+            "SELECT media_hash FROM dictionaries WHERE deleted = 0",
+            "SELECT media_hash FROM extension_packages WHERE deleted = 0",
+            "SELECT media_hash FROM note_media WHERE deleted = 0",
+            "SELECT source FROM notes WHERE deleted = 0 AND source IS NOT NULL",
+            "SELECT fields FROM notes WHERE deleted = 0",
+            "SELECT value FROM ext_data WHERE deleted = 0",
+            "SELECT settings FROM works WHERE deleted = 0",
+        ] {
+            let mut stmt = self.conn.prepare(sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                for h in hashes_in(r.get_ref(0)?.as_str().unwrap_or_default()) {
+                    gone.remove(h);
+                }
+            }
+        }
+        Ok(gone)
+    }
+
+    /// What deleting a work would remove, for the confirmation.
+    pub fn work_deletion(&self, id: &str) -> Result<WorkDeletion> {
+        let title = self.live_title(id)?;
+        let mine: HashSet<String> = {
+            let mut stmt = self.conn.prepare("SELECT DISTINCT media_hash FROM parts WHERE work_id = ?1 AND deleted = 0 AND media_hash IS NOT NULL")?;
+            stmt.query_map([id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
+        };
+        let released = self.released_media(Some(id))?;
+        let (go, keep): (Vec<&String>, Vec<&String>) = mine.iter().partition(|h| released.contains(*h));
+        let mut media = Vec::new();
+        for h in go {
+            media.extend(self.media_info(h)?);
+        }
+        Ok(WorkDeletion { title, parts: self.list_parts(id)?.len(), media, media_kept: keep.len() })
+    }
+
     pub fn list_works(&self) -> Result<Vec<Work>> {
         let mut stmt = self.conn.prepare(
             "SELECT w.id, w.language, w.title, w.kind, w.author, w.source_url, w.created_at,
@@ -568,7 +662,7 @@ impl Store {
 
     pub fn list_parts(&self, work_id: &str) -> Result<Vec<PartInfo>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, idx, title, word_count FROM parts WHERE work_id = ?1 AND deleted = 0 ORDER BY idx",
+            "SELECT id, idx, title, word_count FROM parts WHERE work_id = ?1 AND deleted = 0 AND work_id IN (SELECT id FROM works WHERE deleted = 0) ORDER BY idx",
         )?;
         let rows = stmt.query_map([work_id], |r| {
             Ok(PartInfo { id: r.get(0)?, idx: r.get(1)?, title: r.get(2)?, word_count: r.get(3)? })
@@ -579,7 +673,8 @@ impl Store {
     pub fn get_part(&self, id: &str) -> Result<Part> {
         self.conn
             .query_row(
-                "SELECT id, work_id, idx, title, text, word_count, media_hash, timing FROM parts WHERE id = ?1 AND deleted = 0",
+                "SELECT id, work_id, idx, title, text, word_count, media_hash, timing FROM parts
+                 WHERE id = ?1 AND deleted = 0 AND work_id IN (SELECT id FROM works WHERE deleted = 0)",
                 [id],
                 |r| {
                     Ok(Part {
@@ -1210,7 +1305,8 @@ impl Store {
     /// The parts of a work in order, for `alst.library.parts`: `timed` = has audio and cue timing.
     pub fn library_parts(&self, work_id: &str) -> Result<Vec<LibraryPartInfo>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, idx, title, word_count, (media_hash IS NOT NULL AND timing IS NOT NULL) FROM parts WHERE work_id = ?1 AND deleted = 0 ORDER BY idx",
+            "SELECT id, idx, title, word_count, (media_hash IS NOT NULL AND timing IS NOT NULL) FROM parts
+             WHERE work_id = ?1 AND deleted = 0 AND work_id IN (SELECT id FROM works WHERE deleted = 0) ORDER BY idx",
         )?;
         let rows = stmt.query_map([work_id], |r| Ok(LibraryPartInfo { id: r.get(0)?, idx: r.get(1)?, title: r.get(2)?, word_count: r.get(3)?, timed: r.get::<_, i64>(4)? != 0 }))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1378,9 +1474,18 @@ impl Store {
     }
 
     /// Item ids of `pack_id` that already have a work on this device (including works that arrived by sync).
-    pub fn imported_pack_items(&self, pack_id: &str) -> Result<std::collections::HashSet<String>> {
+    pub fn imported_pack_items(&self, pack_id: &str) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare("SELECT pack_item FROM works WHERE pack_id = ?1 AND pack_item IS NOT NULL AND deleted = 0")?;
         Ok(stmt.query_map([pack_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Item ids of `pack_id` whose work was deleted and not imported again.
+    pub fn deleted_pack_items(&self, pack_id: &str) -> Result<HashSet<String>> {
+        let live = self.imported_pack_items(pack_id)?;
+        let mut stmt = self.conn.prepare("SELECT pack_item FROM works WHERE pack_id = ?1 AND pack_item IS NOT NULL AND deleted = 1")?;
+        let mut gone: HashSet<String> = stmt.query_map([pack_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        gone.retain(|i| !live.contains(i));
+        Ok(gone)
     }
 
     /// What [`Self::seed_terms`] would do, without writing.
@@ -1488,6 +1593,11 @@ fn seed_fills(conn: &Connection, id: &str, it: &SeedTerm) -> Result<Vec<(&'stati
 }
 
 /// Extension ids have no `:`, so extensions can't reach each other's keys or the app's own.
+/// The sha256 digests written in a text (JSON, a card field).
+fn hashes_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| crate::media::is_hash(w))
+}
+
 fn ext_local_key(ext: &str, key: &str) -> String {
     format!("ext:{ext}:{key}")
 }

@@ -221,6 +221,25 @@ fn set_form_wording(state: State<AppState>, language: String, wording: String) -
 }
 
 #[tauri::command]
+fn rename_work(state: State<AppState>, work_id: String, title: String) -> Res<()> {
+    state.store()?.rename_work(&work_id, &title).map_err(err)
+}
+
+/// What deleting a work would remove, for the confirmation.
+#[tauri::command(async)]
+fn work_deletion(state: State<AppState>, work_id: String) -> Res<alst_core::WorkDeletion> {
+    state.store()?.work_deletion(&work_id).map_err(err)
+}
+
+/// Delete a work and the media files only it used (SPEC §4.5, §8.1).
+#[tauri::command(async)]
+fn delete_work(state: State<AppState>, work_id: String) -> Res<()> {
+    state.store()?.delete_work(&work_id).map_err(err)?;
+    media::free_released(&state);
+    Ok(())
+}
+
+#[tauri::command]
 fn list_works(state: State<AppState>) -> Res<Vec<Work>> {
     state.store()?.list_works().map_err(err)
 }
@@ -728,6 +747,7 @@ pub fn run() {
                 langdata::reconcile(&state);
             }
             sync::refresh_dictionaries(app.handle());
+            media::free_released_soon(app.handle());
             sync::start(app.handle());
             Ok(())
         })
@@ -736,6 +756,9 @@ pub fn run() {
             set_form_wording,
             set_transcript,
             list_works,
+            rename_work,
+            work_deletion,
+            delete_work,
             list_parts,
             create_work,
             import_epub,

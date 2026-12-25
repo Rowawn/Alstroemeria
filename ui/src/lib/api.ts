@@ -33,6 +33,15 @@ export type Work = {
   sourceLicense: string | null;
   attribution: string | null;
 };
+/** What deleting a work removes (SPEC §4.5). */
+export type WorkDeletion = {
+  title: string;
+  parts: number;
+  /** Media files that nothing else uses. */
+  media: { id: string; mime: string; size: number; originalName: string | null }[];
+  /** How many of its media files stay, because a card or another work uses them. */
+  mediaKept: number;
+};
 export type PackStatus = "ready" | "needs-desktop" | "already-imported" | "license-warning";
 export type PackPlanItem = {
   id: string;
@@ -47,6 +56,8 @@ export type PackPlanItem = {
   minutes: number | null;
   transcript: boolean | null;
   status: PackStatus;
+  /** The user had it and deleted it. */
+  deleted: boolean;
   checked: boolean;
 };
 export type SeedCounts = { new: number; fill: number; existing: number };
@@ -224,6 +235,9 @@ export const api = {
   languages: () => invoke<Language[]>("list_languages"),
   setFormWording: (language: string, wording: string) => invoke<void>("set_form_wording", { language, wording }),
   works: () => invoke<Work[]>("list_works"),
+  renameWork: (workId: string, title: string) => invoke<void>("rename_work", { workId, title }),
+  workDeletion: (workId: string) => invoke<WorkDeletion>("work_deletion", { workId }),
+  deleteWork: (workId: string) => invoke<void>("delete_work", { workId }),
   parts: (workId: string) => invoke<PartInfo[]>("list_parts", { workId }),
   createWork: (language: string, title: string, text: string) =>
     invoke<Work>("create_work", { language, title, text }),

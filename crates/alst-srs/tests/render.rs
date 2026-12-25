@@ -88,3 +88,26 @@ fn the_sentence_note_type_renders_its_fields() {
     assert!(r.front.contains("Mi <b>gato</b> duerme."));
     assert!(r.back.contains("cat") && r.back.contains("My cat sleeps."));
 }
+
+#[test]
+fn a_card_outlives_the_work_its_sentence_came_from() {
+    let mut s = alst_srs::open_in_memory().unwrap();
+    let w = s.create_work(alst_core::NewWork::text("es", "Perros", "El perro ladra. El perro duerme.")).unwrap();
+    let part = s.list_parts(&w.id).unwrap()[0].id.clone();
+    let id = s.save_term("es", "perro", "perro", 1, &alst_core::TermPatch { status: Some(1), translation: Some("dog".into()), ..Default::default() }).unwrap().id;
+    let card = concept::add_term(&mut s, &id, false, &NoDictionary).unwrap().remove(0);
+    let m = Mined {
+        term_id: id,
+        sentence: "El perro ladra.".into(),
+        target: "perro".into(),
+        meaning: "dog".into(),
+        source: json!({"workId": w.id, "partId": part, "start": 0, "end": 15}),
+        ..Default::default()
+    };
+    concept::mine_sentence(&mut s, &m, &NoDictionary).unwrap();
+    assert!(render::render_card(&s, &card, &SimpleSegmenter).unwrap().back.contains("Open in reader"));
+    s.delete_work(&w.id).unwrap();
+    let r = render::render_card(&s, &card, &SimpleSegmenter).unwrap();
+    assert!(r.front.contains("El <b>perro</b> ladra."), "{}", r.front);
+    assert!(!r.back.contains("Open in reader"));
+}
