@@ -992,40 +992,60 @@ impl Store {
         Ok(term)
     }
 
-    /// Replace the parent set of a term. Removed links are tombstoned, re-added ones revived.
+    /// Replace the parent set of a term.
     pub fn set_term_parents(&mut self, term_id: &str, parent_ids: &[String]) -> Result<()> {
-        if parent_ids.iter().any(|p| p == term_id) {
+        let gone: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT parent_id FROM term_parents WHERE term_id = ?1 AND deleted = 0")?;
+            stmt.query_map([term_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
+        };
+        let gone: Vec<String> = gone.into_iter().filter(|p| !parent_ids.contains(p)).collect();
+        self.change_term_parents(term_id, parent_ids, &gone)
+    }
+
+    /// Add and remove parents of a term; links not named are not written, so a newer change to them on another device stays.
+    /// Removed links are tombstoned, re-added ones revived.
+    pub fn change_term_parents(&mut self, term_id: &str, add: &[String], remove: &[String]) -> Result<()> {
+        if add.iter().any(|p| p == term_id) {
             return Err(Error::Invalid("a term cannot be its own parent".into()));
         }
         let stamp = self.clock.tick(hlc::wall_ms());
         let site = self.site_id.clone();
         let tx = self.conn.transaction()?;
-        let existing: Vec<(String, String, i64)> = {
-            let mut stmt = tx.prepare("SELECT id, parent_id, deleted FROM term_parents WHERE term_id = ?1")?;
-            stmt.query_map([term_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<std::result::Result<_, _>>()?
-        };
-        for (id, parent, deleted) in &existing {
-            let wanted = parent_ids.contains(parent);
-            if wanted && *deleted == 1 {
-                update_cols(&tx, "term_parents", id, &[("deleted", 0.into())], stamp, &site)?;
-            } else if !wanted && *deleted == 0 {
-                update_cols(&tx, "term_parents", id, &[("deleted", 1.into())], stamp, &site)?;
-            }
-        }
-        for parent in parent_ids {
-            if !existing.iter().any(|(_, p, _)| p == parent) {
-                let cols: Vec<(&str, Value)> = vec![
-                    ("created_at", (hlc::wall_ms() as i64).into()),
-                    ("deleted", 0.into()),
-                    ("term_id", term_id.to_string().into()),
-                    ("parent_id", parent.clone().into()),
-                ];
-                put_row(&tx, "term_parents", &derive_id("term_parents", &[term_id, parent]), &cols, stamp, &site)?;
+        for (parents, deleted) in [(remove, 1i64), (add, 0)] {
+            for parent in parents {
+                let link: Option<(String, i64)> = tx
+                    .query_row("SELECT id, deleted FROM term_parents WHERE term_id = ?1 AND parent_id = ?2", [term_id, parent], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .optional()?;
+                match link {
+                    Some((id, now)) if now != deleted => update_cols(&tx, "term_parents", &id, &[("deleted", deleted.into())], stamp, &site)?,
+                    None if deleted == 0 => {
+                        let cols: Vec<(&str, Value)> = vec![
+                            ("created_at", (hlc::wall_ms() as i64).into()),
+                            ("deleted", 0.into()),
+                            ("term_id", term_id.to_string().into()),
+                            ("parent_id", parent.clone().into()),
+                        ];
+                        put_row(&tx, "term_parents", &derive_id("term_parents", &[term_id, parent]), &cols, stamp, &site)?;
+                    }
+                    _ => {}
+                }
             }
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The newest time stamp this store has seen or given out; pass it to `terms_changed_since` later.
+    pub fn last_stamp(&self) -> u64 {
+        self.clock.last()
+    }
+
+    /// Whether a term or a parent link was written after `stamp`.
+    pub fn terms_changed_since(&self, stamp: u64) -> Result<bool> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM _changes WHERE hlc > ?1 AND tbl IN ('terms', 'term_parents'))";
+        Ok(self.conn.query_row(sql, [stamp as i64], |r| r.get(0))?)
     }
 
     /// Every live term of a language, for coloring tokens (`text_lc` → state).

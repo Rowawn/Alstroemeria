@@ -208,6 +208,8 @@ export type ScanResult = {
   frequency: number | null;
 };
 export type MetaResult = { dictId: number; dictTitle: string; term: string; reading: string; mode: string; data: any };
+/** `proposed` is saved only if the word still has no status and no parent. */
+export type ParentEdits = { add: string[]; remove: string[]; proposed: string | null };
 export type TermPatch = { status?: number; translation?: string; reading?: string; notes?: string; lemma?: string };
 export type DictInfo = {
   id: number;
@@ -313,8 +315,9 @@ export const api = {
   partView: (partId: string) => placeSaved.then(() => invoke<PartView>("get_part_view", { partId })),
   openTerm: (language: string, text: string, logLookup: boolean) =>
     invoke<TermView>("open_term", { language, text, logLookup }),
-  saveTerm: (language: string, text: string, patch: TermPatch, parents?: string[], key?: [string, number]) =>
-    invoke<Term>("save_term", { language, text, patch, parents: parents ?? null, key: key ?? null }),
+  /** Fields left out of `patch`, and parents not named, stay as they are. */
+  saveTerm: (language: string, text: string, patch: TermPatch, parents: ParentEdits, key?: [string, number]) =>
+    invoke<Term>("save_term", { language, text, patch, parents, key: key ?? null }),
   lookupScan: (language: string, text: string, maxLen?: number) =>
     invoke<ScanResult[]>("lookup_scan", { language, text, maxLen: maxLen ?? null }),
   dictMeta: (language: string, term: string, mode: "freq" | "pitch", reading?: string) =>

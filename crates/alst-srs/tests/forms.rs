@@ -471,3 +471,86 @@ fn a_review_from_before_statuses_were_noted_still_undoes() {
     assert!(concept::undo_answer(&mut s, &card).unwrap());
     assert_eq!((status(&s, &forms[0]), status(&s, &forms[1])), (level, level));
 }
+
+// ---- saving from the word editor (SPEC §7) -----------------------------------------------------
+
+fn form(text: &str) -> Form {
+    Form { text: text.into(), key: text.to_lowercase(), word_count: 1 }
+}
+
+fn edit(s: &mut Store, word: &str, patch: TermPatch, changes: link::ParentChanges) -> alst_core::Term {
+    link::save_word(s, "es", &form(word), &patch, &changes, &Dict).unwrap()
+}
+
+fn to_status(n: i64) -> TermPatch {
+    TermPatch { status: Some(n), ..Default::default() }
+}
+
+fn texts(t: &alst_core::Term) -> Vec<&str> {
+    t.parents.iter().map(|p| p.text.as_str()).collect()
+}
+
+/// Clock of each column of a row, as other devices would see it.
+fn stamps(s: &Store, tbl: &str) -> Vec<(String, String, i64)> {
+    let mut stmt = s.read_conn().prepare("SELECT row_id, col, hlc FROM _changes WHERE tbl = ?1 ORDER BY 1, 2").unwrap();
+    stmt.query_map([tbl], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
+}
+
+#[test]
+fn a_status_key_keeps_what_was_filled_in_meanwhile() {
+    let mut s = new();
+    edit(&mut s, "casa", to_status(1), Default::default());
+    let id = s.find_term("es", "casa").unwrap().unwrap().id;
+    add(&mut s, &id, &Dict); // the automatic card fills in the meaning
+    let t = edit(&mut s, "casa", to_status(3), Default::default());
+    assert_eq!((t.status, t.translation.as_deref()), (3, Some("house")));
+}
+
+#[test]
+fn changing_one_parent_does_not_write_the_others() {
+    let mut s = new();
+    let id = save(&mut s, "fue", 1, "went");
+    parent(&mut s, &id, &["ir", "ser"], &Dict);
+    let before = stamps(&s, "term_parents");
+    let t = edit(&mut s, "fue", to_status(2), Default::default());
+    assert_eq!((texts(&t), stamps(&s, "term_parents")), (vec!["ir", "ser"], before.clone()));
+
+    let t = edit(&mut s, "fue", Default::default(), link::ParentChanges { add: vec![form("irse")], ..Default::default() });
+    assert_eq!(texts(&t), ["ir", "ser", "irse"]);
+    let t = edit(&mut s, "fue", Default::default(), link::ParentChanges { remove: vec![form("ser")], ..Default::default() });
+    assert_eq!(texts(&t), ["ir", "irse"]);
+    let ir = link::ParentChanges { add: vec![form("ir")], ..Default::default() };
+    edit(&mut s, "fue", Default::default(), ir); // already there
+    let after = stamps(&s, "term_parents");
+    let ser = s.find_term("es", "ser").unwrap().unwrap().id;
+    let ser_link = alst_core::store::derive_id("term_parents", &[&id, &ser]);
+    for old in &before {
+        assert!(after.contains(old) || (old.0 == ser_link && old.1 == "deleted"), "{old:?} was written again");
+    }
+}
+
+#[test]
+fn a_proposed_parent_is_saved_once_and_never_on_top_of_newer_data() {
+    let proposed = || link::ParentChanges { proposed: Some(form("hablar")), ..Default::default() };
+    let mut s = new();
+    assert_eq!(texts(&edit(&mut s, "hablaron", to_status(1), proposed())), ["hablar"]);
+    // Another device chose a parent and a translation while the word was open here.
+    let id = save(&mut s, "hablé", 0, "I spoke");
+    parent(&mut s, &id, &["ir"], &Dict);
+    let t = edit(&mut s, "hablé", to_status(3), proposed());
+    assert_eq!((texts(&t), t.translation.as_deref()), (vec!["ir"], Some("I spoke")));
+    // Or saved it without one.
+    save(&mut s, "fue", 2, "went");
+    assert!(edit(&mut s, "fue", to_status(3), proposed()).parents.is_empty());
+}
+
+#[test]
+fn writing_a_term_can_be_noticed() {
+    let mut s = new();
+    let t = s.last_stamp();
+    s.emit_event("term.lookup", Some("es"), None, &json!({})).unwrap();
+    assert!(!s.terms_changed_since(t).unwrap());
+    save(&mut s, "casa", 1, "house");
+    assert!(s.terms_changed_since(t).unwrap());
+    assert!(!s.terms_changed_since(s.last_stamp()).unwrap());
+}

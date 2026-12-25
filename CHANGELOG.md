@@ -38,6 +38,8 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- Setting a word's status no longer wipes a translation or parent that a new review card or another device filled in while the word was open. The
+  open word now shows such changes by itself, without touching what you are typing.
 - When a word was put in review on one device while another saved its parent, its card stayed behind with its history, and was never shown. It now
   joins the parent's card with every answer. Cards already left behind are repaired at start.
 - Some words listed as needing a meaning stayed there after one was typed.

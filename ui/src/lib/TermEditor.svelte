@@ -6,11 +6,13 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { toast } from "./notify.svelte";
-  import { api, lookupHref, STATUSES, statusLabel, type DictResult, type Language, type ScanResult, type TermView } from "./api";
+  import { api, lookupHref, STATUSES, statusLabel, type DictResult, type Language, type ScanResult, type Term, type TermView } from "./api";
   import type { LookupSection } from "./ext/types";
   import DictEntry from "./DictEntry.svelte";
   import PitchGraph from "./PitchGraph.svelte";
-  import { sameTerm, withParent, withSense } from "./words";
+  import { sync } from "./sync.svelte";
+  import * as drafts from "./term-draft";
+  import { sameTerm, withSense } from "./words";
 
   let { language, text, sentence, scanText = "", passing = false, lookupSections, commands, onCommand, onSaved, onClose, onExtend }: {
     language: Language;
@@ -38,11 +40,11 @@
   let loading = $state(true);
   let opening: Promise<TermView | null> = Promise.resolve(null);
   let status = $state(0);
-  let translation = $state("");
-  let notes = $state("");
-  let parents = $state<string[]>([]);
-  /** The parent the app put in, until it is saved. */
-  let proposed = $state("");
+  /** The word as stored and as the user left it: only the difference is saved. */
+  let draft = $state.raw(drafts.emptyDraft());
+  const parents = $derived(drafts.shownParents(draft));
+  /** What saves of this word sent that aren't answered yet. */
+  let pending: drafts.Edits[] = [];
   let newParent = $state("");
   let error = $state("");
   /** Feedback of the last save: shown beside the button until the next edit. */
@@ -55,13 +57,14 @@
     const first = loaded === "";
     const gen = ++openGen;
     loading = true;
+    pending = [];
     opening = open(language.id, t, first, untrack(() => passing), gen);
     opening
       .then((v) => {
         if (!v || closed || gen !== openGen) return; // the selection changed again before this answer came
         tv = v;
-        ({ status, translation, notes, parents } = stored(v));
-        proposed = v.proposedParent ?? "";
+        status = v.term?.status ?? 0;
+        draft = drafts.openDraft(v);
         loading = false;
         error = "";
         saveState = "";
@@ -83,13 +86,52 @@
     return api.openTerm(lang, t, log);
   }
 
-  /** What the fields hold when a word is opened. */
-  const stored = (v: TermView) => ({
-    status: v.term?.status ?? 0,
-    translation: v.term?.translation ?? "",
-    notes: v.term?.notes ?? "",
-    parents: v.proposedParent ? [v.proposedParent] : (v.term?.parents.map((p) => p.text) ?? []),
+  // Another device, or an extension, may have changed the open word (SPEC §7).
+  let seen = [sync.tick, sync.terms];
+  $effect(() => {
+    const [tick, terms] = [sync.tick, sync.terms];
+    if (tick === seen[0] && terms === seen[1]) return;
+    seen = [tick, terms];
+    void untrack(refresh);
   });
+
+  let refreshes = 0;
+  /** The field with the cursor missed a newer value: look again when the cursor leaves. */
+  let missed = false;
+  /** Read the open word again, without touching what the user is editing. */
+  async function refresh() {
+    const [n, gen, lang, t] = [++refreshes, openGen, language.id, text];
+    const stale = () => closed || gen !== openGen || n !== refreshes;
+    if (!(await opening.catch(() => null))) return;
+    let v: TermView;
+    let at: number;
+    do {
+      // A save meanwhile is newer than what was read.
+      at = saves;
+      await queue;
+      if (stale()) return;
+      try {
+        v = await api.openTerm(lang, t, false);
+      } catch {
+        return; // the word stays as shown
+      }
+      if (stale()) return;
+    } while (at !== saves);
+    const colours = status !== (v.term?.status ?? 0);
+    tv = v;
+    take(v.term, v.proposedParent);
+    if (colours) onSaved();
+  }
+
+  function take(term: Term | null, proposal: string | null) {
+    const on = document.activeElement;
+    const held = on && on === field ? "translation" : on && on === notesField ? "notes" : null;
+    const fresh = drafts.fieldsOf(term);
+    status = term?.status ?? 0;
+    draft = drafts.merge(draft, fresh, proposal, held);
+    missed = !!held && draft.now[held] === draft.stored[held] && draft.stored[held] !== fresh[held];
+  }
+  const left = () => missed && ((missed = false), void refresh());
 
   $effect(() => {
     const s = scanText;
@@ -124,8 +166,10 @@
     const here = () => !closed && gen === openGen;
     if (!early && newParent.trim()) addParent();
     const at = edits;
+    const inFlight = pending;
     let word = tv;
-    let fields = { status, translation, notes, parents };
+    let sent = drafts.editsOf(draft, inFlight);
+    if (!early) inFlight.push(sent);
     error = "";
     saveState = "saving";
     try {
@@ -133,20 +177,20 @@
         if (early) {
           // A key can come before the word is loaded: save that word with what it has, not what the fields show.
           word = await early;
-          if (word) fields = stored(word);
+          if (!word) return null;
+          inFlight.push((sent = drafts.editsOf(drafts.openDraft(word))));
         }
         if (!word) return null;
-        const { parents: ps, ...patch } = fields;
-        return api.saveTerm(lang, word.text, { ...patch, status: patchStatus ?? patch.status }, ps, [word.key, word.wordCount]);
+        return api.saveTerm(lang, word.text, { ...sent.patch, status: patchStatus }, sent.parents, [word.key, word.wordCount]);
       });
       queue = saving.catch(() => {});
       const t = await saving;
       if (!t) return false;
       onSaved();
       if (!here()) return false;
+      draft = drafts.settle(draft, sent);
       if (n === saves) {
-        status = t.status;
-        proposed = "";
+        take(t, null);
         saveState = at === edits ? "saved" : "";
       }
       return true;
@@ -157,6 +201,9 @@
         error = `Not saved: ${e}`;
       }
       return false;
+    } finally {
+      const i = inFlight.indexOf(sent);
+      if (i >= 0) inFlight.splice(i, 1);
     }
   }
 
@@ -164,40 +211,33 @@
   export const setStatus = (s: number) => save(s);
   export function editTranslation() {
     field?.focus();
-    field?.setSelectionRange(translation.length, translation.length);
+    field?.setSelectionRange(field.value.length, field.value.length);
   }
   let field = $state<HTMLTextAreaElement>();
+  let notesField = $state<HTMLTextAreaElement>();
 
-  /** Run an extension's command on the saved word, and show what it changed: "Add to review" can fill the translation. */
+  /** Run an extension's command on the saved word. What it changes comes back through `sync.terms`. */
   async function run(c: (typeof commands)[number]) {
-    if (!(await save())) return;
-    const [word, at] = [tv, edits];
-    await onCommand(c);
-    if (!word || closed || tv !== word) return;
-    const v = await api.openTerm(language.id, text, false).catch(() => null);
-    if (!v?.term || closed || tv !== word || at !== edits) return;
-    if (v.term.status !== status || (v.term.translation ?? "") !== translation) onSaved();
-    status = v.term.status;
-    translation = v.term.translation ?? "";
+    if (await save()) await onCommand(c);
   }
 
+  function write(f: drafts.TextField, value: string) {
+    draft = { ...draft, now: { ...draft.now, [f]: value } };
+    edited();
+  }
   function addParent(text = newParent) {
-    parents = withParent(parents, text);
+    draft = drafts.addParent(draft, text);
     edited();
     if (text === newParent) newParent = "";
   }
   function removeParent(text: string) {
-    parents = parents.filter((x) => x !== text);
-    if (text === proposed) proposed = "";
+    draft = drafts.removeParent(draft, text);
     edited();
   }
   /** Dictionary forms that could be the parent but aren't one yet. */
   const suggestions = $derived((tv?.forms ?? []).filter((f) => !parents.some((p) => sameTerm(p, f.term))));
 
-  const useDefinition = (sense: string) => {
-    edited();
-    translation = withSense(translation, sense);
-  };
+  const useDefinition = (sense: string) => write("translation", withSense(draft.now.translation, sense));
 </script>
 
 <div class="head row">
@@ -222,23 +262,23 @@
 
 <label>
   Translation
-  <textarea rows="2" bind:this={field} readonly={loading} bind:value={translation} oninput={edited}></textarea>
+  <textarea rows="2" bind:this={field} readonly={loading} bind:value={() => draft.now.translation, (v) => write("translation", v)} onblur={left}></textarea>
 </label>
 <label>
   Notes
-  <textarea rows="2" readonly={loading} bind:value={notes} oninput={edited}></textarea>
+  <textarea rows="2" bind:this={notesField} readonly={loading} bind:value={() => draft.now.notes, (v) => write("notes", v)} onblur={left}></textarea>
 </label>
 <div>
   Parents
   <div class="row chips">
     {#each parents as p (p)}
-      <span class="chip" class:proposed={p === proposed}><span lang={language.id}>{p}</span> <button class="x" aria-label={`Remove ${p}`} onclick={() => removeParent(p)}>✕</button></span>
+      <span class="chip" class:proposed={p === draft.proposed}><span lang={language.id}>{p}</span> <button class="x" aria-label={`Remove ${p}`} onclick={() => removeParent(p)}>✕</button></span>
     {/each}
     {#each suggestions as f (f.term)}
       <button class="chip suggestion" title={f.description} onclick={() => addParent(f.term)}>＋ <span lang={language.id}>{f.term}</span></button>
     {/each}
   </div>
-  {#if proposed}<p class="muted small">Saved with the word when you pick a status.</p>{/if}
+  {#if draft.proposed}<p class="muted small">Saved with the word when you pick a status.</p>{/if}
   <div class="row">
     <input
       placeholder="Add parent term"

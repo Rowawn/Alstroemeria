@@ -650,6 +650,12 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
 - **Parent (M12).** `proposedParent` is set when the word has exactly one dictionary form, isn't one itself, has no status or
   parent yet, and the language keys terms by surface. It shows as a parent the user can remove and is saved with the word.
   In all other cases the forms are offered as buttons and none is chosen. Each form keeps its own status (ADR 0001).
+- **Saving a word (M12, `ui/src/lib/term-draft.ts`, `alst_srs::link::save_word`).** The word window sends only what the user changed since the
+  word was loaded: a field that is absent and a parent that isn't named stay as they are, and other parent links are not written, so a value
+  that a sync or an automatic card brought meanwhile survives. The proposed parent is sent as such and dropped if the word got a status or a
+  parent in between. An open word is read again after `sync://applied` and after `alst:terms-changed` (an extension's host call wrote a term
+  or a parent link; not emitted for the window's own saves). Edited fields and the one with the cursor keep their text; a newer value skipped
+  because of the cursor appears when it leaves. What an unanswered save touched is sent again by the next one.
 - **Form descriptions (M12, `alst_dict::FormTable`)** are the app's own wording ("third-person plural preterite of hablar"),
   made from the dictionary's labels as sets of tags. A table (JSON) lists `replace` (tag sets to rewrite: synonyms, noise,
   labels that can't be right), `together` (tags that can hold at once, so labels differing only in them merge), `attached`

@@ -52,6 +52,8 @@ class SyncState {
   tick = $state(0);
   /** Increments when another device moved on in a text and nothing else changed, so an open text need not load again. */
   moved = $state(0);
+  /** Increments when an extension changed a term here, such as a translation filled in with its card. */
+  terms = $state(0);
   /// Set while the two devices compare codes.
   code = $state<{ peerName: string; code: string } | null>(null);
   /// The last pairing result seen by the pairing-mode device.
@@ -78,6 +80,7 @@ class SyncState {
       if (e.payload?.length && e.payload.every((t) => t === "reading_positions")) this.moved++;
       else this.tick++;
     });
+    void listen("alst:terms-changed", () => this.terms++);
     void listen<{ peerName: string; code: string }>("sync://pair-code", (e) => (this.code = e.payload));
     void listen<Paired | { Ok: Paired } | { Err: string }>("sync://paired", (e) => {
       this.code = null;

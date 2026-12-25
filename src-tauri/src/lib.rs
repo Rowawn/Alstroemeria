@@ -435,6 +435,16 @@ fn open_term(app: tauri::AppHandle, state: State<AppState>, language: String, te
     Ok(TermView { key, text: info.display, seen_as, word_count, term, found, proposed_parent })
 }
 
+/// What the word editor changed about a word's parents, as written there.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct ParentEdits {
+    add: Vec<String>,
+    remove: Vec<String>,
+    proposed: Option<String>,
+}
+
+/// Save what the user changed about a word: a field that is absent, and a parent that isn't named, stay as they are.
 #[tauri::command(async)]
 fn save_term(
     app: tauri::AppHandle,
@@ -442,36 +452,33 @@ fn save_term(
     language: String,
     text: String,
     patch: TermPatch,
-    parents: Option<Vec<String>>,
+    parents: ParentEdits,
     key: Option<(String, usize)>,
 ) -> Res<Term> {
+    use alst_srs::link::{Form, ParentChanges, save_word};
     let lang = state.lang(&language)?;
     // The editor passes the key `open_term` computed, so a lemma that re-tokenizes differently can't fork the term.
     let (key, wc) = match key {
         Some(k) => k,
         None => lang.term_key(&text).ok_or("no word in term")?,
     };
+    let word = Form { text: squash(&text), key, word_count: wc as i64 };
+    let form = |p: &String| {
+        let info = lang.term_info(p).ok_or_else(|| format!("'{p}' has no word"))?;
+        Ok::<_, String>(Form { text: info.display, key: info.key, word_count: info.word_count as i64 })
+    };
+    let changes = ParentChanges {
+        add: parents.add.iter().map(form).collect::<Res<_>>()?,
+        // Known by its text; one that no longer tokenizes as a word can still be removed.
+        remove: parents.remove.iter().map(|p| form(p).map_or_else(|_| p.clone(), |f| f.key)).zip(&parents.remove)
+            .map(|(key, p)| Form { text: p.clone(), key, word_count: 1 }).collect(),
+        proposed: parents.proposed.as_ref().map(form).transpose()?,
+    };
+    let languages = [lang.clone()];
     let mut store = state.store()?;
-    let term = store.save_term(&language, &squash(&text), &key, wc as i64, &patch).map_err(err)?;
-    if let Some(parents) = parents {
-        let mut ids = Vec::new();
-        for p in parents.iter().filter(|p| !p.trim().is_empty()) {
-            let pinfo = lang.term_info(p).ok_or_else(|| format!("'{p}' has no word"))?;
-            let parent = store.save_term(&language, &pinfo.display, &pinfo.key, pinfo.word_count as i64, &TermPatch::default()).map_err(err)?;
-            if parent.id != term.id && !ids.contains(&parent.id) {
-                ids.push(parent.id);
-            }
-        }
-        store.set_term_parents(&term.id, &ids).map_err(err)?;
-        if !ids.iter().eq(term.parents.iter().map(|p| &p.id)) {
-            let languages = [lang];
-            alst_srs::link::parents_changed(&mut store, &term.id, &alst_ext::srs_api::DictWords::new(&languages)).map_err(err)?;
-        }
-        state.forward_events(&app, &store);
-        return store.find_term(&language, &key).map_err(err)?.ok_or_else(|| "term vanished".into());
-    }
+    let saved = save_word(&mut store, &language, &word, &patch, &changes, &alst_ext::srs_api::DictWords::new(&languages)).map_err(err);
     state.forward_events(&app, &store);
-    Ok(term)
+    saved
 }
 
 #[derive(Serialize)]

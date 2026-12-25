@@ -286,8 +286,12 @@ pub(crate) fn host_call(app: &tauri::AppHandle, state: &AppState, ext_id: &str, 
     let export_dir = app.path().download_dir().unwrap_or_else(|_| state.data_dir.join("exports"));
     let srs = alst_ext::srs_api::SrsEnv { media: &state.media, scratch: &scratch, export_dir: &export_dir };
     let recordings = state.data_dir.join("recordings");
+    let before = store.last_stamp();
     let result = host::call(&mut host::HostCtx { registry: &reg, store: &mut store, languages: &languages, srs: Some(srs), recordings: Some(&recordings) }, ext_id, method, params)
         .map_err(err);
+    if store.terms_changed_since(before).unwrap_or(false) {
+        let _ = tauri::Emitter::emit(app, "alst:terms-changed", ()); // an open word shows it, such as a translation filled in by "Add to review"
+    }
     state.forward_events(app, &store);
     result
 }

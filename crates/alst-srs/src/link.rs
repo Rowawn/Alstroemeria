@@ -4,14 +4,15 @@
 use crate::concept::{self, cards_of_concept, concept_key};
 use crate::{Result, replay};
 use alst_core::srs::{concept_card_id, concept_id};
-use alst_core::store::derive_id;
-use alst_core::{Store, Term, TermPatch};
+use alst_core::store::{derive_id, term_id};
+use alst_core::{Store, Term, TermPatch, TermRef};
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A dictionary form, ready to be stored as a term.
+#[derive(Debug, Clone)]
 pub struct Form {
     pub text: String,
     pub key: String,
@@ -127,6 +128,44 @@ fn join(store: &mut Store, term: &Term, key: &str) -> Result<String> {
         point(store, t, &cid)?;
     }
     Ok(cid)
+}
+
+/// What the user did to a word's parents. Parents not named here are left alone.
+#[derive(Default)]
+pub struct ParentChanges {
+    pub add: Vec<Form>,
+    pub remove: Vec<Form>,
+    /// The parent the app suggested. It is saved only if the word still has no status and no parent, so it never comes on
+    /// top of what a sync brought meanwhile.
+    pub proposed: Option<Form>,
+}
+
+/// Save what the user changed about a word, and take its cards along when its parents changed.
+pub fn save_word(
+    store: &mut Store,
+    language: &str,
+    word: &Form,
+    patch: &TermPatch,
+    parents: &ParentChanges,
+    words: &dyn Words,
+) -> Result<Term> {
+    let fresh = store.find_term(language, &word.key)?.is_none_or(|t| t.status == 0 && t.parents.is_empty());
+    let term = store.save_term(language, &word.text, &word.key, word.word_count, patch)?;
+    let mut add = Vec::new();
+    for p in parents.add.iter().chain(parents.proposed.iter().filter(|_| fresh)) {
+        let id = store.save_term(language, &p.text, &p.key, p.word_count, &TermPatch::default())?.id;
+        if id != term.id && !add.contains(&id) && !term.parents.iter().any(|have| have.id == id) {
+            add.push(id);
+        }
+    }
+    let gone = |have: &TermRef| parents.remove.iter().any(|p| p.text == have.text || term_id(language, &p.key) == have.id);
+    let remove: Vec<String> = term.parents.iter().filter(|have| gone(have)).map(|have| have.id.clone()).collect();
+    if add.is_empty() && remove.is_empty() {
+        return Ok(term);
+    }
+    store.change_term_parents(&term.id, &add, &remove)?;
+    parents_changed(store, &term.id, words)?;
+    Ok(store.get_term(&term.id)?)
 }
 
 /// Call after a term's parents were saved. Its cards follow: they move to the new dictionary form's card with their
