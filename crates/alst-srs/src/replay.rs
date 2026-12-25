@@ -8,13 +8,13 @@ use alst_core::Store;
 use alst_core::srs::{CardCache, CardEvent};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Install the replay hook on a store. Every store that applies synced batches must call this.
 pub fn attach(store: &mut Store) {
     store.set_replay_hook(Box::new(|s, ids| {
-        for id in ids {
-            replay_card(s, id)?;
+        for id in with_heirs(s, ids)? {
+            replay_card(s, &id)?;
         }
         Ok(())
     }));
@@ -136,11 +136,54 @@ pub fn fold(card_id: &str, events: Vec<CardEvent>, policy: &dyn sched::Policy, c
     state
 }
 
+/// A card's events, with those of the cards that were merged into it (`review.merge`, see `link`). While a merged card is
+/// gone all its events count, also ones that arrive late from another device. If it is back in use, only those from
+/// before the merge do.
+fn history(store: &Store, card_id: &str) -> Result<Vec<CardEvent>> {
+    let mut out: HashMap<String, CardEvent> = HashMap::new();
+    let mut done: HashMap<String, i64> = HashMap::new();
+    let mut todo = vec![(card_id.to_string(), i64::MAX)];
+    while let Some((card, until)) = todo.pop() {
+        if done.get(&card).is_some_and(|u| *u >= until) {
+            continue;
+        }
+        done.insert(card.clone(), until);
+        for e in store.card_events(&card)? {
+            if at_of(&e) > until && e.ty != "review.undo" {
+                continue;
+            }
+            if let Some(from) = e.payload.get("from").and_then(Value::as_str).filter(|_| e.ty == "review.merge") {
+                todo.push((from.to_string(), if card_row(store, from)?.is_some() { until.min(at_of(&e)) } else { until }));
+            }
+            out.insert(e.id.clone(), e);
+        }
+    }
+    Ok(out.into_values().collect())
+}
+
+/// Cards that count the history of `ids`, and `ids` themselves.
+fn with_heirs(store: &Store, ids: &[String]) -> Result<Vec<String>> {
+    let mut out = ids.to_vec();
+    let mut stmt = store.read_conn().prepare("SELECT json_extract(payload, '$.from'), subject_id FROM events WHERE type = 'review.merge'")?;
+    let merges: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+    let mut i = 0;
+    while i < out.len() && !merges.is_empty() {
+        let from = out[i].clone();
+        for (_, heir) in merges.iter().filter(|m| m.0 == from) {
+            if !out.contains(heir) {
+                out.push(heir.clone());
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
 /// Recompute one card's cache from its events and write it if it differs.
 pub fn replay_card(store: &mut Store, card_id: &str) -> Result<()> {
     let Some(card) = card_row(store, card_id)? else { return Ok(()) };
     let cfg = sched::load_config(store.read_conn(), card.config_id.as_deref())?;
-    let state = fold(card_id, store.card_events(card_id)?, sched::policy_for(&card.deck_kind), &cfg);
+    let state = fold(card_id, history(store, card_id)?, sched::policy_for(&card.deck_kind), &cfg);
     let new = cache_of(&state);
     if new != card.cache {
         store.set_card_cache(card_id, &new)?;
@@ -188,7 +231,7 @@ pub fn answer(
 /// Undo the card's most recent answer by appending a `review.undo` event. Returns false if there is none.
 pub fn undo(store: &mut Store, card_id: &str) -> Result<bool> {
     let Some(card) = card_row(store, card_id)? else { return Ok(false) };
-    let reviews: Vec<CardEvent> = ordered(store.card_events(card_id)?).into_iter().filter(|e| e.ty == "review").collect();
+    let reviews: Vec<CardEvent> = ordered(history(store, card_id)?).into_iter().filter(|e| e.ty == "review").collect();
     let Some(last) = reviews.last() else { return Ok(false) };
     store.emit_event_id("review.undo", card.language.as_deref(), Some(("card", card_id)), &json!({"review_id": last.id}))?;
     replay_card(store, card_id)?;

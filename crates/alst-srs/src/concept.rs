@@ -1,15 +1,17 @@
 //! Concepts, card creation and the status link (SPEC §11.2, §11.4, §11.5, §11.7).
 
 use crate::fsrs::Rating;
+use crate::link::{Words, concept_for_term, vocab_note_id};
 use crate::pool::{self, Example, Segmenter};
 use crate::replay::{self, Answered};
 use crate::{Error, Result};
 use alst_core::srs::{classic_card_id, concept_card_id};
 use alst_core::store::derive_id;
 use alst_core::{Store, TermPatch};
-use rusqlite::{OptionalExtension, params, types::Value};
+use rusqlite::{Connection, OptionalExtension, params, types::Value};
 use serde::Serialize;
 use serde_json::json;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardCreation {
@@ -56,7 +58,7 @@ fn i(n: i64) -> Value {
     Value::Integer(n)
 }
 
-fn exists(store: &Store, tbl: &str, id: &str) -> Result<bool> {
+pub(crate) fn exists(store: &Store, tbl: &str, id: &str) -> Result<bool> {
     Ok(store.read_conn().query_row(&format!("SELECT count(*) FROM {tbl} WHERE id = ?1 AND deleted = 0"), [id], |r| Ok(r.get::<_, i64>(0)? > 0))?)
 }
 
@@ -115,24 +117,6 @@ pub fn concept_key(lemma: Option<&str>, text_lc: &str) -> String {
     lemma.map(str::trim).filter(|l| !l.is_empty()).unwrap_or(text_lc).to_lowercase()
 }
 
-/// Find or create the concept of a term and point the term (and other forms with the same key) at it.
-pub fn concept_for_term(store: &mut Store, term_id: &str) -> Result<String> {
-    let term = store.get_term(term_id)?;
-    let key = concept_key(term.lemma.as_deref(), &term.text_lc);
-    let cid = store.ensure_concept(&term.language, "lexeme", &key)?;
-    let others: Vec<String> = {
-        let mut stmt = store.read_conn().prepare(
-            "SELECT id FROM terms WHERE language = ?1 AND deleted = 0 AND (text_lc = ?2 OR lower(lemma) = ?2)
-             AND COALESCE(concept_id, '') != ?3",
-        )?;
-        stmt.query_map(params![term.language, key, cid], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
-    };
-    for id in others {
-        store.set_term_concept(&id, &cid)?;
-    }
-    Ok(cid)
-}
-
 /// Cards (ids) that exist for a term's concept, live and not tombstoned.
 pub fn cards_of_concept(store: &Store, concept_id: &str) -> Result<Vec<String>> {
     let mut stmt = store.read_conn().prepare(
@@ -142,55 +126,213 @@ pub fn cards_of_concept(store: &Store, concept_id: &str) -> Result<Vec<String>> 
     Ok(stmt.query_map([concept_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?)
 }
 
-/// "Add to review" (SPEC §11.5): the term's concept gets its card(s) in the app's deck. Existing cards are
-/// kept. With `only_if_automatic` the call does nothing unless `srs.cardCreation` is `automatic` and the term has
-/// status 1-5 and no card yet (the module's status listener uses this). Returns the ids of the cards created.
-pub fn add_term(store: &mut Store, term_id: &str, only_if_automatic: bool) -> Result<Vec<String>> {
-    let s = settings(store)?;
-    let term = store.get_term(term_id)?;
-    if only_if_automatic {
-        if s.card_creation != CardCreation::Automatic || !(1..=5).contains(&term.status) {
-            return Ok(vec![]);
-        }
-        let cid = concept_for_term(store, term_id)?;
-        if !cards_of_concept(store, &cid)?.is_empty() {
-            return Ok(vec![]);
-        }
+/// "Add to review" (SPEC §11.5): the term's concept gets its card(s) in the app's deck, and its dictionary form a meaning
+/// from the dictionary if it has none. Existing cards are kept. With `only_if_automatic` the call does nothing unless
+/// `srs.cardCreation` is `automatic` and the term has status 1-5 and no card yet (the module's status listener uses
+/// this). Returns the ids of the cards created.
+pub fn add_term(store: &mut Store, term_id: &str, only_if_automatic: bool, words: &dyn Words) -> Result<Vec<String>> {
+    if only_if_automatic && (settings(store)?.card_creation != CardCreation::Automatic || !(1..=5).contains(&store.get_term(term_id)?.status)) {
+        return Ok(vec![]);
     }
-    let cid = concept_for_term(store, term_id)?;
+    let cid = concept_for_term(store, term_id, words)?;
+    if only_if_automatic && !cards_of_concept(store, &cid)?.is_empty() {
+        return Ok(vec![]);
+    }
+    fill_meaning(store, &cid, words)?;
+    start_learning(store, term_id)?;
+    create_cards(store, &cid)
+}
+
+/// A word the user puts in review is no longer New.
+fn start_learning(store: &mut Store, term_id: &str) -> Result<()> {
+    let m = store.get_term(term_id)?;
+    if m.status == 0 {
+        store.save_term(&m.language, &m.text, &m.text_lc, m.word_count, &TermPatch { status: Some(1), ..Default::default() })?;
+    }
+    Ok(())
+}
+
+/// The cards a concept should have by the settings; returns those that are new.
+pub(crate) fn create_cards(store: &mut Store, cid: &str) -> Result<Vec<String>> {
+    let s = settings(store)?;
+    let (language, _) = concept_word(store, cid)?;
+    let deck = ensure_deck(store, &language, s.deck_kind)?;
+    if s.deck_kind == DeckKind::Classic {
+        let (card, new) = ensure_vocab_card(store, cid, &deck)?;
+        return Ok(if new { vec![card] } else { vec![] });
+    }
+    ensure_concept_cards(store, cid, &deck, s.production_cards)
+}
+
+fn ensure_concept_cards(store: &mut Store, cid: &str, deck: &str, production: bool) -> Result<Vec<String>> {
     let mut created = vec![];
-    match s.deck_kind {
-        DeckKind::Concept => {
-            let deck = ensure_deck(store, &term.language, DeckKind::Concept)?;
-            let dirs: &[(&str, i64)] = if s.production_cards { &[("recognition", 0), ("production", 1)] } else { &[("recognition", 0)] };
-            for (dir, ord) in dirs {
-                let id = concept_card_id(&cid, dir);
-                if !exists(store, "cards", &id)? {
-                    store.srs_put("cards", &id, &[("concept_id", t(&cid)), ("deck_id", t(&deck)), ("ord", i(*ord)), ("direction", t(dir))])?;
-                    created.push(id);
-                }
-            }
-        }
-        DeckKind::Classic => {
-            let deck = ensure_deck(store, &term.language, DeckKind::Classic)?;
-            let nt = ensure_builtin(store, "vocab")?;
-            let note = derive_id("notes", &["vocab", &cid]);
-            let fields = json!([term.text, term.reading.clone().unwrap_or_default(), term.translation.clone().unwrap_or_default(), term.notes.clone().unwrap_or_default()]);
-            if !exists(store, "notes", &note)? {
-                store.srs_put(
-                    "notes",
-                    &note,
-                    &[("note_type_id", t(&nt)), ("deck_id", t(&deck)), ("fields", t(&fields.to_string())), ("concept_id", t(&cid)), ("term_id", t(term_id)), ("tags", t("[]"))],
-                )?;
-            }
-            let id = classic_card_id(&note, 0);
-            if !exists(store, "cards", &id)? {
-                store.srs_put("cards", &id, &[("note_id", t(&note)), ("deck_id", t(&deck)), ("ord", i(0))])?;
-                created.push(id);
-            }
+    for (dir, ord) in [("recognition", 0), ("production", 1)].into_iter().take(1 + production as usize) {
+        let id = concept_card_id(cid, dir);
+        if !exists(store, "cards", &id)? {
+            store.srs_put("cards", &id, &[("concept_id", t(cid)), ("deck_id", t(deck)), ("ord", i(ord)), ("direction", t(dir))])?;
+            replay::replay_card(store, &id)?; // it may have a history from before it was deleted or merged
+            created.push(id);
         }
     }
     Ok(created)
+}
+
+/// The app's plain card (word -> meaning) of a concept: `(card id, it is new)`.
+pub(crate) fn ensure_vocab_card(store: &mut Store, cid: &str, deck: &str) -> Result<(String, bool)> {
+    let w = word_content(store, cid)?;
+    let note = vocab_note_id(cid);
+    if !exists(store, "notes", &note)? {
+        let nt = ensure_builtin(store, "vocab")?;
+        let fields = json!([w.term, w.reading.unwrap_or_default(), w.meaning.unwrap_or_default(), w.notes.unwrap_or_default()]);
+        store.srs_put("notes", &note, &[("note_type_id", t(&nt)), ("deck_id", t(deck)), ("fields", t(&fields.to_string())), ("concept_id", t(cid)), ("tags", t("[]"))])?;
+    } else if let Some(m) = w.meaning {
+        fill_note(store, &note, &m)?;
+    }
+    let id = classic_card_id(&note, 0);
+    let new = !exists(store, "cards", &id)?;
+    if new {
+        store.srs_put("cards", &id, &[("note_id", t(&note)), ("deck_id", t(deck)), ("ord", i(0))])?;
+        replay::replay_card(store, &id)?;
+    }
+    Ok((id, new))
+}
+
+/// Set the Meaning of one of the app's own notes if it is empty (field 2 in both built-in types).
+fn fill_note(store: &mut Store, note: &str, meaning: &str) -> Result<()> {
+    let fields: String = store.read_conn().query_row("SELECT fields FROM notes WHERE id = ?1", [note], |r| r.get(0))?;
+    let mut fields: Vec<String> = serde_json::from_str(&fields).unwrap_or_default();
+    if fields.get(2).is_some_and(|m| m.trim().is_empty()) {
+        fields[2] = meaning.to_string();
+        store.srs_update("notes", note, &[("fields", t(&json!(fields).to_string()))])?;
+    }
+    Ok(())
+}
+
+/// A concept's language and key.
+fn concept_word(store: &Store, cid: &str) -> Result<(String, String)> {
+    Ok(store.read_conn().query_row("SELECT language, key FROM concepts WHERE id = ?1", [cid], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
+/// What a card says about a concept: its dictionary form, with that form's meaning, or else one the user wrote for
+/// another form.
+pub struct WordContent {
+    pub term: String,
+    pub reading: Option<String>,
+    pub meaning: Option<String>,
+    pub notes: Option<String>,
+}
+
+pub fn word_content(store: &Store, cid: &str) -> Result<WordContent> {
+    let (lang, key) = concept_word(store, cid)?;
+    let main = store.find_term(&lang, &key)?;
+    let full = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let meaning = match main.as_ref().map(|m| m.translation.clone()).filter(full) {
+        Some(m) => m,
+        None => store
+            .read_conn()
+            .query_row(&format!("SELECT translation FROM terms t WHERE concept_id = ?1 AND {HAS_MEANING} ORDER BY word_count, created_at, id LIMIT 1"), [cid], |r| r.get(0))
+            .optional()?,
+    };
+    Ok(match main {
+        Some(m) => WordContent { term: m.text, reading: m.reading, meaning, notes: m.notes },
+        None => WordContent { term: key, reading: None, meaning, notes: None },
+    })
+}
+
+/// Give the dictionary form of a concept the first sense of the dictionary, if no form of it has a meaning.
+fn fill_meaning(store: &mut Store, cid: &str, words: &dyn Words) -> Result<()> {
+    let (lang, key) = concept_word(store, cid)?;
+    let own = store.find_term(&lang, &key)?.and_then(|m| m.translation).unwrap_or_default();
+    if own.trim().is_empty()
+        && let Some(sense) = words.first_sense(store, &lang, &key)
+    {
+        set_translation(store, &lang, &key, &sense)?;
+    }
+    Ok(())
+}
+
+fn set_translation(store: &mut Store, lang: &str, key: &str, meaning: &str) -> Result<()> {
+    let (text, wc) = store.find_term(lang, key)?.map_or((key.to_string(), 1 + key.matches(' ').count() as i64), |m| (m.text, m.word_count));
+    store.save_term(lang, &text, key, wc, &TermPatch { translation: Some(meaning.to_string()), ..Default::default() })?;
+    Ok(())
+}
+
+/// SQL: the term `t` is live and has a meaning.
+const HAS_MEANING: &str = "t.deleted = 0 AND trim(COALESCE(t.translation, ''), char(9, 10, 13, 32)) != ''";
+
+/// A word in review that has no meaning, so its cards are held back (SPEC §11.5).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldWord {
+    /// One of its cards, for `set_meaning`.
+    pub card_id: String,
+    pub cards: Vec<String>,
+    pub language: Option<String>,
+    /// The key of the word, and the word as the card would show it.
+    pub key: String,
+    pub word: String,
+    /// The forms of it that the user marked.
+    pub forms: Vec<String>,
+    pub concept_id: Option<String>,
+}
+
+/// Cards that would have nothing on their answer side: cards of a concept no form of which has a meaning, and the app's own
+/// notes without one. Imported notes are never held back. Suspended cards don't count: they aren't reviewed anyway.
+pub fn held_words(conn: &Connection) -> Result<Vec<HeldWord>> {
+    let trim = |n: u8| format!("trim(COALESCE(json_extract(n.fields, '$[{n}]'), ''), char(9, 10, 13, 32))");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.id, COALESCE(c.note_id, c.concept_id), k.language, COALESCE(k.key, ''), COALESCE(m.text, json_extract(n.fields, '$[' || (y.builtin = 'sentence') || ']'), k.key, ''), k.id
+         FROM cards c LEFT JOIN notes n ON n.id = c.note_id LEFT JOIN note_types y ON y.id = n.note_type_id
+         LEFT JOIN concepts k ON k.id = COALESCE(c.concept_id, n.concept_id)
+         LEFT JOIN terms m ON m.language = k.language AND m.text_lc = k.key AND m.deleted = 0
+         WHERE c.deleted = 0 AND c.suspended = 0
+           AND CASE WHEN c.note_id IS NULL
+                 THEN c.concept_id NOT IN (SELECT t.concept_id FROM terms t WHERE t.concept_id IS NOT NULL AND {HAS_MEANING})
+                 ELSE n.deleted = 0 AND y.builtin IN ('vocab', 'sentence') AND {} = '' AND (y.builtin = 'vocab' OR {} = '') END
+         ORDER BY c.created_at, c.ord, c.id",
+        trim(2),
+        trim(3)
+    ))?;
+    let mut out: Vec<HeldWord> = vec![];
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let (id, group): (String, String) = (r.get(0)?, r.get(1)?);
+        if let Some(i) = at.get(&group) {
+            out[*i].cards.push(id);
+            continue;
+        }
+        at.insert(group, out.len());
+        out.push(HeldWord { cards: vec![id.clone()], card_id: id, language: r.get(2)?, key: r.get(3)?, word: r.get(4)?, forms: vec![], concept_id: r.get(5)? });
+    }
+    let mut forms = conn.prepare("SELECT text FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status != 0 AND text_lc != ?2 ORDER BY created_at, id")?;
+    for w in &mut out {
+        w.forms = forms.query_map(params![w.concept_id, w.key], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    }
+    Ok(out)
+}
+
+/// Give a held-back word the meaning the user chose; its cards can then be reviewed.
+pub fn set_meaning(store: &mut Store, card_id: &str, meaning: &str) -> Result<()> {
+    let meaning = meaning.trim();
+    if meaning.is_empty() {
+        return Err(Error::Invalid("a meaning is required".into()));
+    }
+    let note: Option<String> = store
+        .read_conn()
+        .query_row("SELECT note_id FROM cards WHERE id = ?1 AND deleted = 0", [card_id], |r| r.get(0))
+        .map_err(|_| Error::Invalid(format!("no card {card_id}")))?;
+    let cid = concept_of_card(store, card_id)?;
+    if let Some(cid) = &cid
+        && word_content(store, cid)?.meaning.is_none()
+    {
+        let (lang, key) = concept_word(store, cid)?;
+        set_translation(store, &lang, &key, meaning)?;
+    }
+    if let Some(n) = note {
+        fill_note(store, &n, meaning)?;
+    }
+    Ok(())
 }
 
 /// Terms at status 1-5 that have no card yet (the "Add all learning words" preview and its work list).
@@ -206,10 +348,10 @@ pub fn learning_terms_without_cards(store: &Store, language: &str) -> Result<Vec
 
 /// "Add all learning words": creates cards for every such term; returns how many terms got cards. Terms that
 /// share a concept (forms of one word) get one set of cards.
-pub fn add_all_learning(store: &mut Store, language: &str) -> Result<usize> {
+pub fn add_all_learning(store: &mut Store, language: &str, words: &dyn Words) -> Result<usize> {
     let mut n = 0;
     for id in learning_terms_without_cards(store, language)? {
-        if !add_term(store, &id, false)?.is_empty() {
+        if !add_term(store, &id, false, words)?.is_empty() {
             n += 1;
         }
     }
@@ -234,9 +376,12 @@ pub struct Mined {
 
 /// Save a mined sentence. In a concept deck it joins the concept's pool; in a classic deck it is a card with this
 /// fixed sentence. Mining the same sentence for the same word twice is the same note. Returns `(note_id, card_ids)`.
-pub fn mine_sentence(store: &mut Store, m: &Mined) -> Result<(String, Vec<String>)> {
+pub fn mine_sentence(store: &mut Store, m: &Mined, words: &dyn Words) -> Result<(String, Vec<String>)> {
     let term = store.get_term(&m.term_id)?;
-    let cid = concept_for_term(store, &m.term_id)?;
+    let cid = concept_for_term(store, &m.term_id, words)?;
+    fill_meaning(store, &cid, words)?;
+    start_learning(store, &m.term_id)?;
+    let meaning = if m.meaning.trim().is_empty() { word_content(store, &cid)?.meaning.unwrap_or_default() } else { m.meaning.clone() };
     let nt = ensure_builtin(store, "sentence")?;
     let deck = match &m.deck_id {
         Some(d) => d.clone(),
@@ -244,7 +389,7 @@ pub fn mine_sentence(store: &mut Store, m: &Mined) -> Result<(String, Vec<String
     };
     let kind: String = store.read_conn().query_row("SELECT kind FROM decks WHERE id = ?1 AND deleted = 0", [&deck], |r| r.get(0)).map_err(|_| Error::Invalid(format!("no deck {deck}")))?;
     let note = derive_id("notes", &["sentence", &cid, &m.sentence, &m.target]);
-    let fields = json!([m.sentence, m.target, m.meaning, m.sentence_meaning, m.audio, m.source_label]);
+    let fields = json!([m.sentence, m.target, meaning, m.sentence_meaning, m.audio, m.source_label]);
     store.srs_put(
         "notes",
         &note,
@@ -261,14 +406,8 @@ pub fn mine_sentence(store: &mut Store, m: &Mined) -> Result<(String, Vec<String
     let mut cards = vec![];
     if kind == "concept" {
         // The sentence feeds the concept's pool; the concept's own cards carry the review.
-        let dirs = if settings(store)?.production_cards { vec![("recognition", 0), ("production", 1)] } else { vec![("recognition", 0)] };
-        for (dir, ord) in dirs {
-            let id = concept_card_id(&cid, dir);
-            if !exists(store, "cards", &id)? {
-                store.srs_put("cards", &id, &[("concept_id", t(&cid)), ("deck_id", t(&deck)), ("ord", i(ord)), ("direction", t(dir))])?;
-                cards.push(id);
-            }
-        }
+        let production = settings(store)?.production_cards;
+        cards = ensure_concept_cards(store, &cid, &deck, production)?;
     } else {
         let id = classic_card_id(&note, 0);
         if !exists(store, "cards", &id)? {
@@ -298,62 +437,69 @@ fn concept_of_card(store: &Store, card_id: &str) -> Result<Option<String>> {
         .flatten())
 }
 
-/// After a review the terms of the card's concept follow its stability (SPEC §11.7, both modes). Never sets 98/99
-/// and leaves a term that has one of those alone. Returns the `(term_id, new_status)` changes.
-pub fn sync_status_from_reviews(store: &mut Store, card_id: &str) -> Result<Vec<(String, i64)>> {
-    let Some(cid) = concept_of_card(store, card_id)? else { return Ok(vec![]) };
+/// The highest stability among a card's concept's cards, as a status (0: not reviewed yet).
+fn card_level(store: &Store, cid: &str) -> Result<i64> {
     let stab: Option<f64> = store.read_conn().query_row(
         "SELECT MAX(c.stability) FROM cards c LEFT JOIN notes n ON n.id = c.note_id
          WHERE c.deleted = 0 AND (c.concept_id = ?1 OR n.concept_id = ?1)",
-        [&cid],
+        [cid],
         |r| r.get(0),
     )?;
-    let Some(stab) = stab else { return Ok(vec![]) };
-    let status = status_for_stability(stab);
-    let terms: Vec<(String, String, String, i64, i64)> = {
-        let mut stmt = store.read_conn().prepare(
-            "SELECT language, text, text_lc, word_count, status FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status NOT IN (98, 99)",
-        )?;
-        stmt.query_map([&cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<std::result::Result<_, _>>()?
-    };
-    let mut changed = vec![];
-    for (lang, text, lc, wc, old) in terms {
-        if old != status {
-            let term = store.save_term(&lang, &text, &lc, wc, &TermPatch { status: Some(status), ..Default::default() })?;
-            changed.push((term.id, status));
-        }
+    Ok(stab.map_or(0, status_for_stability))
+}
+
+/// After an answer took the card from level `before` to where it is now, its forms move with it (SPEC §11.7, both modes,
+/// ADR 0001). A form the user marked higher than the card ever was keeps its own status, as do 98 and 99, and one that is
+/// still New: a dictionary form saved only as a parent.
+fn move_statuses(store: &mut Store, cid: &str, before: i64) -> Result<()> {
+    let now = card_level(store, cid)?;
+    if now == 0 {
+        return Ok(());
     }
-    Ok(changed)
+    let forms: Vec<(String, String, String, i64)> = {
+        let mut stmt = store.read_conn().prepare("SELECT language, text, text_lc, word_count FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status BETWEEN 1 AND ?2 AND status != ?3")?;
+        stmt.query_map(params![cid, before.max(now), now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?
+    };
+    for (lang, text, lc, wc) in forms {
+        store.save_term(&lang, &text, &lc, wc, &TermPatch { status: Some(now), ..Default::default() })?;
+    }
+    Ok(())
+}
+
+/// Take back a card's last answer; the statuses follow the restored level.
+pub fn undo_answer(store: &mut Store, card_id: &str) -> Result<bool> {
+    let Some(cid) = concept_of_card(store, card_id)? else { return replay::undo(store, card_id) };
+    let before = card_level(store, &cid)?;
+    let undone = replay::undo(store, card_id)?;
+    move_statuses(store, &cid, before)?;
+    Ok(undone)
 }
 
 /// Reaction to a term's status change made on this device (SPEC §11.5, §11.7): in `linked` mode, 98/99 suspends the
-/// concept's cards (suspended = 2, "by status") and 1-5 releases those; in `automatic` creation mode a term that moves
+/// concept's cards (suspended = 2, "by status") once no other form of it is being learned, and 1-5 releases those; in `automatic` creation mode a term that moves
 /// to 1-5 gets its cards. Cards the user suspended by hand (suspended = 1) are never touched.
-pub fn handle_status_change(store: &mut Store, term_id: &str, to: i64) -> Result<()> {
+pub fn handle_status_change(store: &mut Store, term_id: &str, to: i64, words: &dyn Words) -> Result<()> {
     let s = settings(store)?;
     let term = store.get_term(term_id)?;
-    let cid = {
-        let key = concept_key(term.lemma.as_deref(), &term.text_lc);
-        let id = alst_core::srs::concept_id(&term.language, "lexeme", &key);
-        if exists(store, "concepts", &id)? { Some(id) } else { None }
-    };
-    if s.status_link == StatusLink::Linked
-        && let Some(cid) = &cid
-    {
-        let (from, set) = if to == 98 || to == 99 { (0, 2) } else if (1..=5).contains(&to) { (2, 0) } else { return after_status(store, term_id, to, &s) };
-        for card in cards_of_concept(store, cid)? {
-            let cur: i64 = store.read_conn().query_row("SELECT suspended FROM cards WHERE id = ?1", [&card], |r| r.get(0))?;
-            if cur == from {
-                store.srs_update("cards", &card, &[("suspended", i(set))])?;
+    let cid: Option<String> = store.read_conn().query_row("SELECT concept_id FROM terms WHERE id = ?1", [term_id], |r| r.get(0))?;
+    if let Some(cid) = cid.filter(|_| s.status_link == StatusLink::Linked) {
+        let learning: i64 = store.read_conn().query_row("SELECT count(*) FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status BETWEEN 1 AND 5", [&cid], |r| r.get(0))?;
+        let change = match to {
+            98 | 99 if learning == 0 => Some((0, 2)),
+            1..=5 => Some((2, 0)),
+            _ => None,
+        };
+        if let Some((from, set)) = change {
+            for card in cards_of_concept(store, &cid)? {
+                let cur: i64 = store.read_conn().query_row("SELECT suspended FROM cards WHERE id = ?1", [&card], |r| r.get(0))?;
+                if cur == from {
+                    store.srs_update("cards", &card, &[("suspended", i(set))])?;
+                }
             }
         }
     }
-    after_status(store, term_id, to, &s)
-}
-
-fn after_status(store: &mut Store, term_id: &str, _to: i64, s: &Settings) -> Result<()> {
     if s.card_creation == CardCreation::Automatic {
-        add_term(store, term_id, true)?;
+        add_term(store, &term.id, true, words)?;
     }
     Ok(())
 }
@@ -378,18 +524,9 @@ pub fn concept_card(store: &Store, card_id: &str, seg: &dyn Segmenter) -> Result
         .read_conn()
         .query_row("SELECT concept_id, direction FROM cards WHERE id = ?1 AND concept_id IS NOT NULL", [card_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(|_| Error::Invalid(format!("{card_id} is not a concept card")))?;
-    let (lang, key): (String, String) = store.read_conn().query_row("SELECT language, key FROM concepts WHERE id = ?1", [&cid], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let row: Option<(String, Option<String>, Option<String>)> = store
-        .read_conn()
-        .query_row(
-            "SELECT text, reading, translation FROM terms WHERE concept_id = ?1 AND deleted = 0
-             ORDER BY (text_lc = ?2) DESC, (translation IS NOT NULL AND translation != '') DESC, word_count, created_at LIMIT 1",
-            params![cid, key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let (term, reading, meaning) = row.unwrap_or((key, None, None));
-    Ok(ConceptCard { card_id: card_id.to_string(), concept_id: cid.clone(), direction: dir.unwrap_or_else(|| "recognition".into()), language: lang, term, reading, meaning, example: pool::pick(store, &cid, seg)? })
+    let (language, _) = concept_word(store, &cid)?;
+    let WordContent { term, reading, meaning, .. } = word_content(store, &cid)?;
+    Ok(ConceptCard { card_id: card_id.to_string(), concept_id: cid.clone(), direction: dir.unwrap_or_else(|| "recognition".into()), language, term, reading, meaning, example: pool::pick(store, &cid, seg)? })
 }
 
 /// Record an answer for a card (concept or classic): history event, cache, example rotation and the status link.
@@ -402,11 +539,15 @@ pub fn answer_card(
     now: i64,
     tz_offset_min: i64,
 ) -> Result<Answered> {
+    let cid = concept_of_card(store, card_id)?;
+    let before = cid.as_ref().map_or(Ok(0), |c| card_level(store, c))?;
     let a = replay::answer(store, card_id, rating, duration_ms, example, now, tz_offset_min)?;
-    if let (Some((part, start)), Some(cid)) = (example, concept_of_card(store, card_id)?) {
-        pool::mark_shown(store, &cid, part, start, now)?;
+    if let Some(cid) = cid {
+        if let Some((part, start)) = example {
+            pool::mark_shown(store, &cid, part, start, now)?;
+        }
+        move_statuses(store, &cid, before)?;
     }
-    sync_status_from_reviews(store, card_id)?;
     Ok(a)
 }
 

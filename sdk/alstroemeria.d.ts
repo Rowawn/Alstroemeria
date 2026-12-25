@@ -140,7 +140,7 @@ export interface SrsCard {
   media: Record<string, string>;
 }
 export interface SrsBrowseRow { cardId: string; noteId: string | null; deckId: string; deck: string; queue: string; due: number; suspended: boolean; stability: number | null; title: string; tags: string[]; meaning: string | null; direction: string | null }
-export interface SrsStats { forecast: number[]; reviewsPerDay: number[]; retention: number | null; retentionSample: number; cards: { new: number; learning: number; review: number; suspended: number } }
+export interface SrsStats { forecast: number[]; reviewsPerDay: number[]; retention: number | null; retentionSample: number; cards: { new: number; learning: number; review: number; suspended: number; /** Held back: no meaning. In no other count. */ held: number } }
 
 /** What the host passes to the command of a `contributes.termActions` entry (SPEC §11.1). */
 export interface TermActionArgs {
@@ -293,11 +293,15 @@ export interface Alst {
     deckConfig(p: { deckId: string }): Promise<Record<string, unknown>>;
     /** Rebuild the example sentences of this language's concept cards if the library changed. */
     refreshPool(p: { language: string }): Promise<{ rows: number | null; upToDate: boolean }>;
+    /** Words in review without a meaning. Their cards are in no queue or due count until they have one (SPEC §11.5). `suggestion` is a meaning to offer, not one that is used. */
+    heldBack(): Promise<{ cardId: string; cards: number; language: string | null; word: string; forms: string[]; suggestion: string | null }[]>;
     // srs:write
+    /** Give a word from `heldBack` its meaning. A meaning it has by now is kept. */
+    setMeaning(p: { cardId: string; meaning: string }): Promise<void>;
     answer(p: { cardId: string; rating: 1 | 2 | 3 | 4; durationMs?: number; example?: { partId: string; start: number }; tz?: number }): Promise<{ reviewId: string; state: Record<string, unknown> }>;
     undo(p: { cardId: string }): Promise<{ undone: boolean }>;
     /** `termId`, or `language` + `text` (the term is found by its key, or created at status 1). */
-    addTerm(p: { termId?: string; language?: string; text?: string; onlyIfAutomatic?: boolean }): Promise<{ termId: string; created: string[] }>;
+    addTerm(p: { termId?: string; language?: string; text?: string; onlyIfAutomatic?: boolean }): Promise<{ termId: string; created: string[]; /** The dictionary form the card is for, and its meaning; without one it is held back. */ word: string | null; meaning: string | null }>;
     addAllLearning(p: { language: string }): Promise<{ terms: number }>;
     onTermStatus(p: { termId: string; to: number }): Promise<void>;
     mine(p: { termId?: string; language?: string; text?: string; sentence: string; target: string; meaning?: string; sentenceMeaning?: string; audio?: string; sourceLabel?: string; source?: unknown; tags?: string[]; deckId?: string }): Promise<{ noteId: string; cardIds: string[] }>;

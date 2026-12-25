@@ -857,7 +857,7 @@ mod tests {
             ],
         );
         f.store.set_setting("srs.defaultDeckKind", &json!("concept")).unwrap();
-        let term = f.store.save_term("es", "gato", "gato", 1, &TermPatch { status: Some(1), ..Default::default() }).unwrap().id;
+        let term = f.store.save_term("es", "gato", "gato", 1, &TermPatch { status: Some(1), translation: Some("cat".into()), ..Default::default() }).unwrap().id;
         for (m, p) in [
             ("srs.settings", json!({})),
             ("srs.decks", json!({})),

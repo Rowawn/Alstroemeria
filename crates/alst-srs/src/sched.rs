@@ -190,8 +190,10 @@ struct Done {
 fn done_today(conn: &Connection, since: i64) -> Result<Done> {
     let mut d = Done { new: HashMap::new(), review: HashMap::new(), answered: HashSet::new(), groups: HashSet::new() };
     let mut stmt = conn.prepare(
+        // An answer to a card that was merged into another since counts as one to that card.
         "SELECT c.id, c.deck_id, COALESCE(c.note_id, c.concept_id, c.id), json_extract(e.payload, '$.before.queue')
-         FROM events e JOIN cards c ON c.id = e.subject_id
+         FROM events e JOIN cards a ON a.id = e.subject_id JOIN cards c ON c.id = CASE WHEN a.deleted = 0 THEN a.id ELSE
+           COALESCE((SELECT m.subject_id FROM events m WHERE m.type = 'review.merge' AND json_extract(m.payload, '$.from') = a.id ORDER BY m.hlc DESC LIMIT 1), a.id) END
          WHERE e.type = 'review' AND COALESCE(json_extract(e.payload, '$.at'), e.hlc >> 16) >= ?1
            AND NOT EXISTS (SELECT 1 FROM events u WHERE u.type = 'review.undo' AND u.subject_id = e.subject_id
                            AND json_extract(u.payload, '$.review_id') = e.id)",
@@ -211,9 +213,10 @@ fn done_today(conn: &Connection, since: i64) -> Result<Done> {
 }
 
 /// Build today's queue for the whole collection and the per-deck counts, with daily limits per deck tree and
-/// sibling burying (SPEC §11.3). `tz_offset_min` is the local offset east of UTC.
+/// sibling burying (SPEC §11.3), without cards that have no meaning to show (§11.5). `tz_offset_min` is the local offset east of UTC.
 pub fn plan(conn: &Connection, now: i64, tz_offset_min: i64) -> Result<Plan> {
     let decks = decks(conn)?;
+    let held: HashSet<String> = crate::concept::held_words(conn)?.into_iter().flat_map(|w| w.cards).collect();
     let cfgs: HashMap<String, DeckCfg> = decks
         .iter()
         .map(|d| Ok((d.id.clone(), load_config(conn, d.config_id.as_deref())?)))
@@ -264,7 +267,7 @@ pub fn plan(conn: &Connection, now: i64, tz_offset_min: i64) -> Result<Plan> {
         for (id, group, queue, due) in rows {
             let q = Queue::parse(&queue);
             let hidden = cfg.bury_siblings && !done.answered.contains(&id) && done.groups.contains(&group);
-            if hidden {
+            if hidden || held.contains(&id) {
                 continue;
             }
             match q {

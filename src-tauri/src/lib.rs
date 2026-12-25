@@ -426,6 +426,10 @@ fn save_term(
             }
         }
         store.set_term_parents(&term.id, &ids).map_err(err)?;
+        if !ids.iter().eq(term.parents.iter().map(|p| &p.id)) {
+            let languages = [lang];
+            alst_srs::link::parents_changed(&mut store, &term.id, &alst_ext::srs_api::DictWords::new(&languages)).map_err(err)?;
+        }
         state.forward_events(&app, &store);
         return store.find_term(&language, &key).map_err(err)?.ok_or_else(|| "term vanished".into());
     }
@@ -685,6 +689,9 @@ pub fn run() {
             let ext_root = dir.join("extensions");
             let mut store = Store::open(&db_path)?;
             alst_srs::attach(&mut store);
+            if let Err(e) = alst_srs::link::follow_parents(&mut store) {
+                eprintln!("cards: {e}"); // tried again after the next sync or start
+            }
             let mut registry = alst_ext::Registry::load(&alst_ext::registry::BUNDLED, Some(&ext_root));
             let natives = alst_ext::native::Natives::new(&dir);
             registry.compute_blocked(&store.native_approved()?, &dir);

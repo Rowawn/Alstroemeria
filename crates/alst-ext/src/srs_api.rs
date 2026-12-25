@@ -9,6 +9,7 @@ use alst_core::media::MediaDir;
 use alst_srs::anki::{self, ImportOptions};
 use alst_srs::concept::{self, Mined};
 use alst_srs::fsrs::{CardState, Queue, Rating};
+use alst_srs::link::{Form, Words};
 use alst_srs::pool::{Segmenter, Tok};
 use alst_srs::{render, replay, sched};
 use alst_text::LanguageDef;
@@ -24,6 +25,45 @@ pub struct SrsEnv<'a> {
     pub scratch: &'a Path,
     /// Where exported `.apkg` files are written.
     pub export_dir: &'a Path,
+}
+
+/// What the installed dictionaries say about a word (SPEC §7, §11.5).
+pub struct DictWords<'a> {
+    pub languages: &'a [LanguageDef],
+    table: alst_dict::FormTable,
+    /// Dictionaries whose senses are still those of an older importer ("Grammar", "Etymology").
+    stale: std::cell::OnceCell<Vec<i64>>,
+}
+
+impl<'a> DictWords<'a> {
+    pub fn new(languages: &'a [LanguageDef]) -> Self {
+        DictWords { languages, table: alst_dict::FormTable::default(), stale: Default::default() }
+    }
+
+    fn look_up(&self, store: &Store, language: &str, key: &str) -> Option<alst_dict::WordLookup> {
+        alst_dict::lookup_word(store.local_conn(), language, key, &self.table, "en").ok()
+    }
+}
+
+impl Words for DictWords<'_> {
+    fn dictionary_form(&self, store: &Store, language: &str, key: &str) -> Option<Form> {
+        // Other languages already store a word by its dictionary form.
+        let lang = lang_for(self.languages, language).filter(|l| l.term_key == alst_text::TermKey::Surface)?;
+        let info = lang.term_info(self.look_up(store, language, key)?.only_form()?)?;
+        Some(Form { text: info.display, key: info.key, word_count: info.word_count as i64 })
+    }
+
+    fn first_sense(&self, store: &Store, language: &str, key: &str) -> Option<String> {
+        let found = self.look_up(store, language, key)?;
+        if found.forms.len() > 1 && !found.headword {
+            return None; // casas: a house or to marry?
+        }
+        let stale = self.stale.get_or_init(|| {
+            alst_dict::list(store.local_conn()).unwrap_or_default().into_iter().filter(|d| d.needs_reimport).map(|d| d.id).collect()
+        });
+        let senses = found.meaning().iter().filter(|e| !stale.contains(&e.dict_id)).filter_map(|e| e.glossary.first());
+        senses.map(|g| g.trim()).find(|g| !g.is_empty()).map(String::from)
+    }
 }
 
 /// Word tokens of a language's tokenizer, keyed by term key (SPEC §16.3).
@@ -86,6 +126,7 @@ fn plain(html: &str) -> String {
 /// Dispatch a `srs.*` method (`name` is the part after `srs.`).
 pub fn call(store: &mut Store, languages: &[LanguageDef], env: Option<&SrsEnv>, m: &Manifest, name: &str, p: &Value) -> Result<Value> {
     let tz = p.get("tz").and_then(Value::as_i64).unwrap_or(0).clamp(-14 * 60, 14 * 60);
+    let words = DictWords::new(languages);
     let seg_for = |lang: Option<String>| lang.and_then(|l| lang_for(languages, &l)).map(|l| l as &LanguageDef);
     match name {
         // ---- read -------------------------------------------------------------------------------
@@ -267,6 +308,23 @@ pub fn call(store: &mut Store, languages: &[LanguageDef], env: Option<&SrsEnv>, 
             let lang = p.get("language").and_then(Value::as_str).ok_or_else(|| Error::Invalid("language is required".into()))?;
             Ok(json!({"count": concept::learning_terms_without_cards(store, lang).map_err(core)?.len()}))
         }
+        "heldBack" => {
+            need(m, Need::SrsRead, "srs:read")?;
+            let mut out = vec![];
+            for w in concept::held_words(store.read_conn()).map_err(core)? {
+                // A plain card keeps its own copy of the meaning: the word may have one by now.
+                let own = w.concept_id.as_ref().map(|c| concept::word_content(store, c)).transpose().map_err(core)?.and_then(|c| c.meaning);
+                let suggestion = own.or_else(|| w.language.as_ref().and_then(|l| words.first_sense(store, l, &w.key)));
+                out.push(json!({"cardId": w.card_id, "cards": w.cards.len(), "language": w.language, "word": plain(&w.word), "forms": w.forms, "suggestion": suggestion}));
+            }
+            Ok(json!(out))
+        }
+        "setMeaning" => {
+            need(m, Need::SrsWrite, "srs:write")?;
+            let text = |k: &str| p.get(k).and_then(Value::as_str).ok_or_else(|| Error::Invalid(format!("{k} is required")));
+            concept::set_meaning(store, text("cardId")?, text("meaning")?).map_err(core)?;
+            Ok(Value::Null)
+        }
         "deckConfig" => {
             need(m, Need::SrsRead, "srs:read")?;
             let deck = p.get("deckId").and_then(Value::as_str).ok_or_else(|| Error::Invalid("deckId is required".into()))?;
@@ -309,27 +367,28 @@ pub fn call(store: &mut Store, languages: &[LanguageDef], env: Option<&SrsEnv>, 
         "undo" => {
             need(m, Need::SrsWrite, "srs:write")?;
             let card_id = p.get("cardId").and_then(Value::as_str).ok_or_else(|| Error::Invalid("cardId is required".into()))?;
-            let undone = replay::undo(store, card_id).map_err(core)?;
-            // The status follows the restored stability.
-            concept::sync_status_from_reviews(store, card_id).map_err(core)?;
+            let undone = concept::undo_answer(store, card_id).map_err(core)?;
             Ok(json!({"undone": undone}))
         }
         "addTerm" => {
             need(m, Need::SrsWrite, "srs:write")?;
             let only_auto = p.get("onlyIfAutomatic").and_then(Value::as_bool).unwrap_or(false);
             let id = resolve_term(store, languages, p)?;
-            Ok(json!({"termId": id, "created": concept::add_term(store, &id, only_auto).map_err(core)?}))
+            let created = concept::add_term(store, &id, only_auto, &words).map_err(core)?;
+            let cid: Option<String> = store.read_conn().query_row("SELECT concept_id FROM terms WHERE id = ?1", [&id], |r| r.get(0)).map_err(sql)?;
+            let w = cid.map(|c| concept::word_content(store, &c)).transpose().map_err(core)?;
+            Ok(json!({"termId": id, "created": created, "word": w.as_ref().map(|w| &w.term), "meaning": w.as_ref().and_then(|w| w.meaning.as_ref())}))
         }
         "addAllLearning" => {
             need(m, Need::SrsWrite, "srs:write")?;
             let lang = p.get("language").and_then(Value::as_str).ok_or_else(|| Error::Invalid("language is required".into()))?;
-            Ok(json!({"terms": concept::add_all_learning(store, lang).map_err(core)?}))
+            Ok(json!({"terms": concept::add_all_learning(store, lang, &words).map_err(core)?}))
         }
         "onTermStatus" => {
             need(m, Need::SrsWrite, "srs:write")?;
             let id = p.get("termId").and_then(Value::as_str).ok_or_else(|| Error::Invalid("termId is required".into()))?;
             let to = p.get("to").and_then(Value::as_i64).ok_or_else(|| Error::Invalid("to is required".into()))?;
-            concept::handle_status_change(store, id, to).map_err(core)?;
+            concept::handle_status_change(store, id, to, &words).map_err(core)?;
             Ok(Value::Null)
         }
         "mine" => {
@@ -360,6 +419,7 @@ pub fn call(store: &mut Store, languages: &[LanguageDef], env: Option<&SrsEnv>, 
             let (note, cards) = concept::mine_sentence(
                 store,
                 &Mined { term_id, sentence: q.sentence, target: q.target, meaning: q.meaning, sentence_meaning: q.sentence_meaning, audio: q.audio, source_label: q.source_label, source: q.source, tags: q.tags, deck_id: q.deck_id },
+                &words,
             )
             .map_err(core)?;
             Ok(json!({"noteId": note, "cardIds": cards}))
@@ -533,7 +593,6 @@ pub fn call(store: &mut Store, languages: &[LanguageDef], env: Option<&SrsEnv>, 
     }
 }
 
-/// The term a call is about: `termId`, or `language` + `text` (found by term key, else created at status 1).
 /// Live cards of a deck, optionally only those with one `suspended` value.
 fn card_ids(store: &Store, deck: &str, suspended: Option<i64>) -> Result<Vec<String>> {
     let mut stmt = store
@@ -544,6 +603,7 @@ fn card_ids(store: &Store, deck: &str, suspended: Option<i64>) -> Result<Vec<Str
     rows.collect::<std::result::Result<_, _>>().map_err(sql)
 }
 
+/// The term a call is about: `termId`, or `language` + `text` (found by term key, else created at status 1).
 fn resolve_term(store: &mut Store, languages: &[LanguageDef], p: &Value) -> Result<String> {
     if let Some(id) = p.get("termId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         return Ok(id.to_string());
@@ -598,12 +658,16 @@ fn media_names(html: &str) -> Vec<String> {
 /// Due forecast, reviews per day, true retention and card counts (SPEC §11.9).
 fn stats(store: &Store, now: i64, tz: i64) -> Result<Value> {
     let conn = store.read_conn();
+    // Cards held back for want of a meaning are in no count but their own.
+    let held: Vec<String> = concept::held_words(conn).map_err(core)?.into_iter().flat_map(|w| w.cards).collect();
+    let held_json = json!(held).to_string();
     let clock = sched::Clock { tz_offset_min: tz, day_starts_hour: 4 };
     let today = clock.day_index(now);
     let mut forecast = vec![0i64; 30];
     {
-        let mut stmt = conn.prepare("SELECT due FROM cards WHERE deleted = 0 AND suspended = 0 AND queue IN ('review', 'learning', 'relearning')").map_err(sql)?;
-        for due in stmt.query_map([], |r| r.get::<_, i64>(0)).map_err(sql)? {
+        let mut stmt = conn.prepare("SELECT due FROM cards WHERE deleted = 0 AND suspended = 0 AND queue IN ('review', 'learning', 'relearning')
+            AND id NOT IN (SELECT value FROM json_each(?1))").map_err(sql)?;
+        for due in stmt.query_map([&held_json], |r| r.get::<_, i64>(0)).map_err(sql)? {
             let d = (clock.day_index(due.map_err(sql)?) - today).max(0);
             if d < 30 {
                 forecast[d as usize] += 1;
@@ -636,7 +700,7 @@ fn stats(store: &Store, now: i64, tz: i64) -> Result<Value> {
             }
         }
     }
-    let count = |q: &str| -> i64 { conn.query_row(q, [], |r| r.get(0)).unwrap_or(0) };
+    let count = |q: &str| -> i64 { conn.query_row(&format!("{q} AND id NOT IN (SELECT value FROM json_each(?1))"), [&held_json], |r| r.get(0)).unwrap_or(0) };
     Ok(json!({
         "forecast": forecast,
         "reviewsPerDay": per_day,
@@ -647,6 +711,7 @@ fn stats(store: &Store, now: i64, tz: i64) -> Result<Value> {
             "learning": count("SELECT count(*) FROM cards WHERE deleted = 0 AND suspended = 0 AND queue IN ('learning', 'relearning')"),
             "review": count("SELECT count(*) FROM cards WHERE deleted = 0 AND suspended = 0 AND queue = 'review'"),
             "suspended": count("SELECT count(*) FROM cards WHERE deleted = 0 AND suspended != 0"),
+            "held": held.len(),
         },
         "queue": { "new": Queue::New.as_str() },
     }))

@@ -48,3 +48,8 @@ td.acts { text-align: right; }
 td.acts button { margin-top: 2px; }
 td.acts button { min-height: 32px; padding: 4px 8px; margin-left: 4px; font-size: 13px; }
 button.danger { background: var(--role-warn, #b00020); color: #fff; border-color: transparent; }
+.held h3 { margin-top: 0; }
+.held-word { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: 4px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border, #ddd); }
+.held-word .row { flex-wrap: nowrap; }
+.held-word .suggestion { grid-column: 2; justify-self: start; text-align: left; min-height: 32px; padding: 4px 8px; font-size: 14px; }
+@media (max-width: 520px) { .held-word { grid-template-columns: 1fr; } .held-word .suggestion { grid-column: 1; } }

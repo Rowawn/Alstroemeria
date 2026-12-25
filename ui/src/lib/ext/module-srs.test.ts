@@ -13,14 +13,16 @@ describe("module.srs", () => {
   let toasts: string[];
   let opened: [string, unknown][];
   let mod: any;
+  let meaning: string | null;
 
   beforeEach(async () => {
     calls = [];
+    meaning = "cat";
     toasts = [];
     opened = [];
     vi.stubGlobal("alst", {
       srs: {
-        addTerm: async (p: unknown) => (calls.push(["addTerm", p]), { termId: "t1", created: calls.length === 1 ? ["c1"] : [] }),
+        addTerm: async (p: unknown) => (calls.push(["addTerm", p]), { termId: "t1", created: calls.length === 1 ? ["c1"] : [], word: "gato", meaning }),
         mine: async (p: unknown) => (calls.push(["mine", p]), { noteId: "n", cardIds: ["c"] }),
         onTermStatus: async (p: unknown) => void calls.push(["onTermStatus", p]),
       },
@@ -35,7 +37,13 @@ describe("module.srs", () => {
     await mod.commands["add-to-review"]({ language: "es", term: "gato" });
     await mod.commands["add-to-review"]({ language: "es", term: "gato" });
     expect(calls[0]).toEqual(["addTerm", { language: "es", text: "gato" }]);
-    expect(toasts).toEqual(["Added to review", "Already in review"]);
+    expect(toasts).toEqual(["Added to review: gato – cat", "Already in review: gato – cat"]);
+  });
+
+  it("'Add to review' says when the word waits for a meaning", async () => {
+    meaning = null;
+    await mod.commands["add-to-review"]({ language: "es", term: "gatos" });
+    expect(toasts[0]).toContain("Added to review, but “gato” has no meaning yet");
   });
 
   it("'Mine sentence' saves the sentence with the term's meaning and audio clip, then says so", async () => {

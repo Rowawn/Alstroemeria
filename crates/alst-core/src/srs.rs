@@ -231,11 +231,11 @@ impl Store {
         Ok(n)
     }
 
-    /// Review, undo and state events of one card (unordered; the replay sorts them).
+    /// Review, undo, state and merge events of one card (unordered; the replay sorts them).
     pub fn card_events(&self, card_id: &str) -> Result<Vec<CardEvent>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, hlc, site_id, type, payload FROM events
-             WHERE subject_type = 'card' AND subject_id = ?1 AND type IN ('review', 'review.undo', 'review.state')",
+             WHERE subject_type = 'card' AND subject_id = ?1 AND type IN ('review', 'review.undo', 'review.state', 'review.merge')",
         )?;
         let rows = stmt.query_map([card_id], |r| {
             let payload: String = r.get(4)?;

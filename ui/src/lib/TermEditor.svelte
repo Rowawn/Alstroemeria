@@ -17,7 +17,7 @@
     lookupSections?: (tv: TermView) => Promise<LookupSection[]>;
     /** `term`-context commands contributed by extensions (SPEC §6.9.7). */
     commands: { id: string; title: string; ext: { id: string; name: string } }[];
-    onCommand: (c: { id: string; title: string; ext: any }) => void;
+    onCommand: (c: { id: string; title: string; ext: any }) => unknown;
     onSaved: () => void;
     onClose: () => void;
     onExtend: (side: "left" | "right") => void;
@@ -126,6 +126,19 @@
     }
   }
 
+  /** Run an extension's command on the saved word, and show what it changed: "Add to review" can fill the translation. */
+  async function run(c: (typeof commands)[number]) {
+    if (!(await save())) return;
+    const [word, at] = [tv, edits];
+    await onCommand(c);
+    if (!word || closed || tv !== word) return;
+    const v = await api.openTerm(language.id, text, false).catch(() => null);
+    if (!v?.term || closed || tv !== word || at !== edits) return;
+    if (v.term.status !== status || (v.term.translation ?? "") !== translation) onSaved();
+    status = v.term.status;
+    translation = v.term.translation ?? "";
+  }
+
   function addParent(text = newParent) {
     parents = withParent(parents, text);
     edited();
@@ -203,7 +216,7 @@
 {#if commands.length}
   <div class="row links">
     {#each commands as c (c.ext.id + c.id)}
-      <button onclick={async () => { if (await save()) onCommand(c); }} title={c.ext.name}>{c.title}</button>
+      <button onclick={() => run(c)} title={c.ext.name}>{c.title}</button>
     {/each}
   </div>
 {/if}

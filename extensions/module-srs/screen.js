@@ -55,7 +55,7 @@ async function viewDecks() {
   state.decks = await srs.decks({ tz });
   if (!state.decks.length) return $("p", { className: "muted" }, "No decks yet. Add a word to review from the reader, or import an Anki deck under Import / export.");
   const act = (fn) => async (e) => { e.stopPropagation(); try { await fn(); } catch (err) { state.error = err.message; } render(); };
-  return $("table", {},
+  return $("div", {}, await heldBack(), $("table", {},
     $("tr", {}, $("th", {}, "Deck"), $("th", { className: "n" }, "New"), $("th", { className: "n" }, "Learn"), $("th", { className: "n" }, "Due"), $("th", {})),
     ...state.decks.map((d) => {
       const off = d.total > 0 && d.suspended >= d.total;
@@ -68,7 +68,41 @@ async function viewDecks() {
              $("button", { on: { click: act(async () => { state.confirmDelete = null; }) } }, "Cancel")]
           : [$("button", { title: off ? "Put the deck's cards back in review" : "Keep the deck but stop reviewing it", on: { click: act(() => srs.suspendDeck({ deckId: d.id, suspended: !off })) } }, off ? "Unsuspend" : "Suspend"),
              $("button", { title: "Delete the deck and its cards", on: { click: act(async () => { state.confirmDelete = d.id; }) } }, "Delete")])));
-    }));
+    })));
+}
+
+// ---- words without a meaning -------------------------------------------------------------------
+
+const HELD_SHOWN = 10;
+
+/** The words held back because their card would have no answer, each with a field to give it one. */
+async function heldBack() {
+  const words = await srs.heldBack();
+  if (!words.length) return null;
+  const drafts = (state.drafts ??= {}); // what is typed survives a redraw
+  const shown = state.allHeld ? words : words.slice(0, HELD_SHOWN);
+  const save = async (w, meaning) => {
+    if (!meaning.trim()) return;
+    try {
+      await srs.setMeaning({ cardId: w.cardId, meaning });
+      delete drafts[w.cardId];
+      state.error = "";
+    } catch (e) { state.error = e.message; }
+    await render();
+    document.querySelector(".held input")?.focus();
+  };
+  return $("section", { className: "dialog held" },
+    $("h3", {}, words.length === 1 ? "1 word needs a meaning" : `${words.length} words need a meaning`),
+    $("p", { className: "muted" }, "They are not reviewed until they have one."),
+    ...shown.map((w) => {
+      const input = $("input", { type: "text", value: drafts[w.cardId] ?? "", placeholder: "Meaning", ariaLabel: `Meaning of ${w.word}`,
+        on: { input: (e) => { drafts[w.cardId] = e.target.value; }, keydown: (e) => { if (e.key === "Enter" && !e.isComposing) save(w, input.value); } } });
+      return $("div", { className: "held-word" }, // not a form: the sandbox blocks submitting one
+        $("div", {}, $("strong", { lang: w.language ?? "" }, w.word), w.forms.length ? $("small", { className: "muted" }, ` ${w.forms.join(", ")}`) : ""),
+        $("div", { className: "row" }, input, $("button", { on: { click: () => save(w, input.value) } }, "Save")),
+        w.suggestion ? $("button", { className: "suggestion", title: "Use this meaning", on: { click: () => save(w, w.suggestion) } }, `Use “${w.suggestion}”`) : null);
+    }),
+    words.length > shown.length ? $("button", { on: { click: () => { state.allHeld = true; render(); } } }, `Show all ${words.length}`) : null);
 }
 
 // ---- review ------------------------------------------------------------------------------------
@@ -77,6 +111,8 @@ async function startReview(deck) {
   state.session = { deck, card: null, shown: false, last: null, shownAt: 0, done: false };
   state.view = "review";
   audio.newSession();
+  // New sentences from the library; quick when nothing changed. A card without one still works.
+  if (deck.kind === "concept" && deck.language) await srs.refreshPool({ language: deck.language }).catch(() => {});
   await mutedLoaded; // never play before knowing whether this device is muted
   await nextCard();
 }
@@ -89,6 +125,7 @@ async function nextCard() {
   if (!q.length) {
     s.card = null;
     s.done = true;
+    s.held = (await srs.heldBack().catch(() => [])).length;
   } else {
     s.card = await call(srs.card({ cardId: q[0].cardId, tz }));
     s.done = false;
@@ -194,6 +231,7 @@ function viewReview() {
   const back = $("button", { on: { click: () => go("decks") } }, "← Decks");
   if (s.done) {
     return $("div", {}, back, $("h3", {}, "All done for now"), $("p", { className: "muted" }, "No more cards are due in this deck today."),
+      s.held ? $("p", {}, s.held === 1 ? "1 word is waiting for a meaning. " : `${s.held} words are waiting for a meaning. `, $("button", { on: { click: () => go("decks") } }, "Add meanings")) : null,
       s.last ? $("button", { on: { click: undo } }, "Undo last answer") : null);
   }
   const c = s.card;
@@ -321,7 +359,7 @@ async function viewStats() {
   const s = await call(srs.stats({ tz }));
   return $("div", {},
     $("h3", {}, "Cards"),
-    $("p", { className: "counts" }, $("span", {}, `New ${s.cards.new}`), $("span", {}, `Learning ${s.cards.learning}`), $("span", {}, `Review ${s.cards.review}`), $("span", {}, `Suspended ${s.cards.suspended}`)),
+    $("p", { className: "counts" }, $("span", {}, `New ${s.cards.new}`), $("span", {}, `Learning ${s.cards.learning}`), $("span", {}, `Review ${s.cards.review}`), $("span", {}, `Suspended ${s.cards.suspended}`), s.cards.held ? $("span", {}, `Without a meaning ${s.cards.held}`) : ""),
     $("h3", {}, "True retention"),
     $("p", {}, s.retention == null ? "Not enough reviews yet." : `${(s.retention * 100).toFixed(1)}% of ${s.retentionSample} reviews of mature cards in the last 30 days were remembered.`),
     chart(s.forecast, "Due in the next 30 days"),

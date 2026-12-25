@@ -4,7 +4,9 @@
 export const commands = {
   async "add-to-review"(a) {
     const r = await alst.srs.addTerm({ language: a.language, text: a.term });
-    alst.ui.toast(r.created.length ? "Added to review" : "Already in review");
+    const said = r.created.length ? "Added to review" : "Already in review";
+    if (r.meaning) alst.ui.toast(r.word ? `${said}: ${r.word} – ${r.meaning}` : said);
+    else alst.ui.toast(`${said}, but “${r.word ?? a.term}” has no meaning yet. It waits on the Review screen until you add one.`);
   },
   // One tap: the sentence is saved with the term's meaning (the editor saves its pending edits first) and its audio clip.
   async "mine-sentence"(a) {

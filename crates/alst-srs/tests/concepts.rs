@@ -1,5 +1,6 @@
 mod common;
 use alst_core::{NewWork, TermPatch};
+use alst_srs::link::{NoDictionary, concept_for_term};
 use alst_srs::concept::{self, Mined};
 use alst_srs::fsrs::Rating;
 use alst_srs::pool::{self, SimpleSegmenter, split_sentences, utf16_slice};
@@ -43,7 +44,7 @@ fn the_pool_keeps_comprehensible_sentences_with_limits() {
         term(&mut s, w, 4, None);
     }
     let gato = term(&mut s, "gato", 1, None);
-    let cid = concept::concept_for_term(&mut s, &gato).unwrap();
+    let cid = concept_for_term(&mut s, &gato, &NoDictionary).unwrap();
     let n = pool::refresh(&mut s, &[cid.clone()], &SimpleSegmenter).unwrap();
     assert_eq!(n, 4, "3 from work A (not the 2-word or 42-word ones) and 1 from B");
     let rows: Vec<(f64, String)> = {
@@ -61,9 +62,9 @@ fn rotation_shows_the_least_recently_shown_and_a_mined_sentence_goes_first() {
     let mut s = alst_srs::open_in_memory().unwrap();
     library(&mut s);
     let gato = term(&mut s, "gato", 1, None);
-    let cid = concept::concept_for_term(&mut s, &gato).unwrap();
+    let cid = concept_for_term(&mut s, &gato, &NoDictionary).unwrap();
     pool::refresh(&mut s, &[cid.clone()], &SimpleSegmenter).unwrap();
-    concept::add_term(&mut s, &gato, false).unwrap();
+    concept::add_term(&mut s, &gato, false, &NoDictionary).unwrap();
     let card = alst_core::srs::concept_card_id(&cid, "recognition");
     let mut seen = vec![];
     let mut now = T0;
@@ -89,9 +90,9 @@ fn rotation_shows_the_least_recently_shown_and_a_mined_sentence_goes_first() {
         source: json!({"workId": "w", "partId": "no-such-part", "start": 3, "end": 9}),
         ..Default::default()
     };
-    let (note, cards) = concept::mine_sentence(&mut s, &mined).unwrap();
+    let (note, cards) = concept::mine_sentence(&mut s, &mined, &NoDictionary).unwrap();
     assert!(cards.is_empty(), "the concept deck already has the concept's card");
-    let (note2, _) = concept::mine_sentence(&mut s, &mined).unwrap();
+    let (note2, _) = concept::mine_sentence(&mut s, &mined, &NoDictionary).unwrap();
     assert_eq!(note, note2, "the same mined sentence is one note");
     let ex = pool::pick(&s, &cid, &SimpleSegmenter).unwrap().unwrap();
     assert!(ex.mined && ex.text.contains("Pepe"));
@@ -102,7 +103,7 @@ fn rotation_shows_the_least_recently_shown_and_a_mined_sentence_goes_first() {
 fn a_concept_with_no_sentence_shows_the_word_alone() {
     let mut s = alst_srs::open_in_memory().unwrap();
     let id = term(&mut s, "perro", 1, None);
-    let card = concept::add_term(&mut s, &id, false).unwrap().remove(0);
+    let card = concept::add_term(&mut s, &id, false, &NoDictionary).unwrap().remove(0);
     let c = concept::concept_card(&s, &card, &SimpleSegmenter).unwrap();
     assert_eq!((c.term.as_str(), c.direction.as_str(), c.meaning.as_deref()), ("perro", "recognition", Some("perro-tr")));
     assert!(c.example.is_none());
@@ -113,14 +114,14 @@ fn forms_of_a_word_share_one_concept_and_one_set_of_cards() {
     let mut s = alst_srs::open_in_memory().unwrap();
     let a = term(&mut s, "gato", 1, Some("gato"));
     let b = term(&mut s, "gatos", 2, Some("gato"));
-    let ca = concept::concept_for_term(&mut s, &a).unwrap();
-    let cb = concept::concept_for_term(&mut s, &b).unwrap();
+    let ca = concept_for_term(&mut s, &a, &NoDictionary).unwrap();
+    let cb = concept_for_term(&mut s, &b, &NoDictionary).unwrap();
     assert_eq!(ca, cb);
     assert_eq!(s.get_term(&b).unwrap().id, b);
     let linked: i64 = s.read_conn().query_row("SELECT count(*) FROM terms WHERE concept_id = ?1", [&ca], |r| r.get(0)).unwrap();
     assert_eq!(linked, 2);
-    assert_eq!(concept::add_term(&mut s, &a, false).unwrap().len(), 1);
-    assert!(concept::add_term(&mut s, &b, false).unwrap().is_empty(), "already has cards");
+    assert_eq!(concept::add_term(&mut s, &a, false, &NoDictionary).unwrap().len(), 1);
+    assert!(concept::add_term(&mut s, &b, false, &NoDictionary).unwrap().is_empty(), "already has cards");
 }
 
 #[test]
@@ -129,14 +130,14 @@ fn card_creation_opt_in_by_default_and_automatic_on_request() {
     let id = term(&mut s, "casa", 0, None);
     // Opt-in: a status change creates nothing.
     s.save_term("es", "casa", "casa", 1, &TermPatch { status: Some(2), ..Default::default() }).unwrap();
-    concept::handle_status_change(&mut s, &id, 2).unwrap();
+    concept::handle_status_change(&mut s, &id, 2, &NoDictionary).unwrap();
     assert!(s.read_conn().query_row::<i64, _, _>("SELECT count(*) FROM cards", [], |r| r.get(0)).unwrap() == 0);
     // Automatic: the same change creates the card; a status outside 1-5 does not.
     set(&mut s, "srs.cardCreation", "automatic");
-    concept::handle_status_change(&mut s, &id, 2).unwrap();
+    concept::handle_status_change(&mut s, &id, 2, &NoDictionary).unwrap();
     assert_eq!(s.read_conn().query_row::<i64, _, _>("SELECT count(*) FROM cards", [], |r| r.get(0)).unwrap(), 1);
     let ign = term(&mut s, "xyz", 98, None);
-    concept::handle_status_change(&mut s, &ign, 98).unwrap();
+    concept::handle_status_change(&mut s, &ign, 98, &NoDictionary).unwrap();
     assert_eq!(s.read_conn().query_row::<i64, _, _>("SELECT count(*) FROM cards", [], |r| r.get(0)).unwrap(), 1);
     // The new-cards-per-day limit still applies at review time.
     let plan = sched::plan(s.read_conn(), T0, 0).unwrap();
@@ -150,8 +151,8 @@ fn add_all_learning_counts_first_and_adds_once() {
         term(&mut s, w, st, None);
     }
     assert_eq!(concept::learning_terms_without_cards(&s, "es").unwrap().len(), 2);
-    assert_eq!(concept::add_all_learning(&mut s, "es").unwrap(), 2);
-    assert_eq!(concept::add_all_learning(&mut s, "es").unwrap(), 0);
+    assert_eq!(concept::add_all_learning(&mut s, "es", &NoDictionary).unwrap(), 2);
+    assert_eq!(concept::add_all_learning(&mut s, "es", &NoDictionary).unwrap(), 0);
 }
 
 #[test]
@@ -159,10 +160,10 @@ fn production_cards_and_classic_deck_kind_are_settings() {
     let mut s = alst_srs::open_in_memory().unwrap();
     s.set_setting("srs.productionCards", &json!(true)).unwrap();
     let a = term(&mut s, "uno", 1, None);
-    assert_eq!(concept::add_term(&mut s, &a, false).unwrap().len(), 2);
+    assert_eq!(concept::add_term(&mut s, &a, false, &NoDictionary).unwrap().len(), 2);
     set(&mut s, "srs.defaultDeckKind", "classic");
     let b = term(&mut s, "dos", 1, None);
-    let cards = concept::add_term(&mut s, &b, false).unwrap();
+    let cards = concept::add_term(&mut s, &b, false, &NoDictionary).unwrap();
     assert_eq!(cards.len(), 1);
     let kind: String = s.read_conn().query_row("SELECT d.kind FROM cards c JOIN decks d ON d.id = c.deck_id WHERE c.id = ?1", [&cards[0]], |r| r.get(0)).unwrap();
     assert_eq!(kind, "classic");
@@ -170,7 +171,7 @@ fn production_cards_and_classic_deck_kind_are_settings() {
 
 fn card_for(s: &mut alst_core::Store, word: &str, status: i64) -> (String, String) {
     let id = term(s, word, status, None);
-    let card = concept::add_term(s, &id, false).unwrap().remove(0);
+    let card = concept::add_term(s, &id, false, &NoDictionary).unwrap().remove(0);
     (id, card)
 }
 
@@ -205,14 +206,14 @@ fn linked_mode_suspends_on_known_or_ignored_and_restores_but_reviews_only_does_n
         let (id, card) = card_for(&mut s, "uno", 2);
         let susp = |s: &alst_core::Store| -> i64 { s.read_conn().query_row("SELECT suspended FROM cards WHERE id = ?1", [&card], |r| r.get(0)).unwrap() };
         s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(99), ..Default::default() }).unwrap();
-        concept::handle_status_change(&mut s, &id, 99).unwrap();
+        concept::handle_status_change(&mut s, &id, 99, &NoDictionary).unwrap();
         assert_eq!(susp(&s), if linked { 2 } else { 0 }, "{mode}");
         s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
-        concept::handle_status_change(&mut s, &id, 3).unwrap();
+        concept::handle_status_change(&mut s, &id, 3, &NoDictionary).unwrap();
         assert_eq!(susp(&s), 0, "{mode}");
         // A card the user suspended by hand stays suspended when the word moves to 1-5.
         s.srs_update("cards", &card, &[("suspended", i(1))]).unwrap();
-        concept::handle_status_change(&mut s, &id, 4).unwrap();
+        concept::handle_status_change(&mut s, &id, 4, &NoDictionary).unwrap();
         assert_eq!(susp(&s), 1, "{mode}");
     }
 }

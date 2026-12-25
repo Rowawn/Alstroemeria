@@ -7,6 +7,12 @@ their own versions.
 ## [Unreleased]
 
 ### Added
+- Forms of a word share one review card: adding *hablaron* and *hablé* gives one card for *hablar*, with example sentences
+  using either. When you add, change or remove a word's parent, its card and review history go along.
+- "Add to review" fills in an empty translation with the first sense of your first dictionary, and says which. It never changes
+  one you wrote.
+- Words without a meaning are held back from review instead of showing the same word on both sides. The Review screen lists them with a
+  field for the meaning, and a suggestion from the dictionary where there is one.
 - A conjugated word shows the definition of its dictionary form and how it relates to it, such as "third-person plural
   preterite of hablar", and proposes that form as parent, saved when you pick a status. Words with several possible forms
   (casas: casa, casar) offer each and choose none. The Languages tab has a choice between English and Spanish wording.
@@ -25,6 +31,9 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- Review cards show example sentences from your library; until now only mined ones appeared.
+- A review no longer lowers a word you had marked higher than its card, and marking one form of a word as known no longer stops
+  the review of its other forms.
 - "Casa" and "casa" no longer make two parents.
 - Clicking a word no longer pauses for about half a second with large dictionaries installed, and never freezes the window.
 - No more white flash when opening Review, Practice or Whisper, or flipping a card, in dark mode.

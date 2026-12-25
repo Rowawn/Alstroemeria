@@ -1049,7 +1049,7 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
   `(concept_id, direction)`; concepts by `(language, "lexeme", termKey)`. So the same word or the same
   Anki note created on two devices is one row.
 - **Concepts come into use:** when a term gets a card, its concept is created or found by the term's
-  `termKey` (lemma, §16.3) and `terms.concept_id` is set. All forms of a word share one concept.
+  dictionary form (§11.4) and `terms.concept_id` is set. All forms of a word share one concept.
 
 ### 11.3 Scheduling
 
@@ -1068,6 +1068,17 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
 
 ### 11.4 Concept cards and the example pool
 
+- **Which card a word belongs to (M12, ADR 0001, `alst-srs::link`).** A saved parent decides the dictionary form (the first
+  parent, followed up to the last one). Without a parent it is the term's lemma, or the only dictionary form the dictionaries give
+  (§7), or else the word itself: a word with several possible forms is not guessed. The choice is kept in `terms.concept_id`,
+  so a device without that dictionary leaves it alone. *hablaron* and *hablé* thus share the card *hablar*, which shows the
+  dictionary form and its meaning, and takes examples from sentences with any of the forms.
+- **When a parent is added, changed or removed (M12),** the card goes with the word to its new dictionary form. If other
+  forms (status other than New) are still learned with the old card, it stays with them and the word gets its own. A word not in review
+  joins the card of its new parent if there is one. **History is never dropped:** moving to a card appends the event `review.merge`
+  `{from}` on it and tombstones the old card. The replay of a card also reads the events of the cards merged into it: all of them while
+  the old card is gone (so late answers from another device count), those before the merge if it is in use again.
+  After a sync and at start, `link::follow_parents` brings links in line with the saved parents; all devices get the same result.
 - Each concept card shows one sentence. Built-in templates: **recognition** (sentence with the word
   highlighted → meaning, reading, the full sentence and its source) and **production** (meaning plus
   the sentence with the word blanked → word). Production is off by default per deck.
@@ -1088,6 +1099,13 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
     preview count).
   - Automatic: when a term on this device moves to status 1–5 and has no card, the module creates
     its concept card(s). The new cards per day limit still applies at review time.
+- **Meaning (M12).** Adding a word to review (in any of these ways) gives its dictionary form a translation if that has none:
+  the first sense of the first dictionary in the user's order that has one, skipping dictionaries that must be imported again and words
+  with several dictionary forms. A translation the user wrote is never changed. A New word becomes status 1.
+- **Held back (M12).** A card with nothing to show as its answer is in no queue and no due count: a concept card when none of the
+  word's forms has a translation, or one of the app's own notes without a meaning (imported notes never). The Review screen
+  lists these words above the decks with a field for the meaning and, if there is one, the dictionary's sense as a suggestion to accept.
+  Whether a card is held back is worked out when the queue is built, not stored, so any way of adding a meaning releases it.
 - **Sentence mining:** the "Mine sentence" term action captures the word and its whole sentence (with
   the cue's audio clip reference when the part is timed) into an editable dialog (target word,
   sentence, meaning, optional sentence translation, tags, deck). Saving creates a note of the built-in
@@ -1115,9 +1133,11 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
 Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
 
 - **Both modes:** after a review, the term's status follows the concept's stability:
-  under 1 day → 1, under 3 → 2, under 7 → 3, under 21 → 4, otherwise 5. Reviews never set 98 or 99.
-- **`linked` only:** marking a word Well-known (99) or Ignored (98) suspends its cards; moving it back to
-  1–5 unsuspends them. In `reviews-only`, manual status changes never touch cards.
+  under 1 day → 1, under 3 → 2, under 7 → 3, under 21 → 4, otherwise 5. Reviews never set 98 or 99. All forms of the card move
+  together, except (M12, ADR 0001) those marked known or ignored, those still New (a dictionary form that is only a parent), and those
+  the user marked higher than the card was before or after the answer.
+- **`linked` only:** marking a word Well-known (99) or Ignored (98) suspends its cards once no other form of it is at 1–5;
+  moving one back to 1–5 unsuspends them. In `reviews-only`, manual status changes never touch cards.
 
 ### 11.8 Anki files
 
@@ -1178,7 +1198,7 @@ What the build settled, where it adds to §11.1–11.9.
   stamped in the past (a back-dated HLC would never be sent, §9.2). `tz` is the offset east of UTC when the answer was given, so
   the day boundary replays identically in any time zone. `review.state` `{at, queue, due, stability, difficulty, step, reps,
   lapses, last_review}` is a snapshot that resets the card (Anki imports; its id includes its content so a changed re-import adds
-  a newer one). `review.undo` `{review_id}` removes that review from the replay.
+  a newer one). `review.undo` `{review_id}` removes that review from the replay. `review.merge` `{from}` adds another card's history (§11.4).
 - **Fuzz** is seeded from the card id and its review count (`fuzz_seed`), so replays agree. It is uniform over the algorithm's
   window; the reference rounds one past it.
 - **Queue.** `plan` builds the day's queue for the whole collection: learning cards due now (or within 20 minutes), reviews due
@@ -1186,9 +1206,9 @@ What the build settled, where it adds to §11.1–11.9.
   is computed from today's (non-undone) answers, so it needs no state. An answer's counts come from `review` events.
 - **Pool.** Sentence offsets are UTF-16 code units, like tokens and cues. The pool is built with a `Segmenter` (the language's
   tokenizer in the app, a simple one in tests). `known` for scoring means status 3–5 or 99. `srs.refreshPool` rebuilds a
-  language's pools when its parts or cards changed. The shown sentence is derived from review events (and the local column), so
+  language's pools when its parts, cards or forms changed; the Review screen calls it when a word deck is opened. The shown sentence is derived from review events (and the local column), so
   no write is needed to show a card.
-- **Concept key.** The term's lemma if it has one, else its text key; all terms with that key share the concept.
+- **Concept key.** See §11.4; it is compared in lower case.
 - **Anki import.** Reads `collection.anki21`, else `collection.anki2`; `.anki21b` alone is refused with the message in §11.8.
   Ids: decks by name, note types by Anki model id, notes by guid, cards by `(note, ord)`, deck options by name and content.
   Review cards get Anki's due date; their memory state comes from `data` (`s`, `d`), else from replaying the imported history
@@ -1197,8 +1217,8 @@ What the build settled, where it adds to §11.1–11.9.
   The collection's creation day is set before the earliest due date, because Anki counts review due dates in days from it.
   Review history is exported without intervals (the log does not keep them). Not verified in Anki itself yet.
 - **Host API `alst.srs.*`** (`srs:read` / `srs:write`; writing includes reading): `settings, decks, queue, card, browse, note,
-  noteTypes, stats, learningCount, deckConfig, refreshPool, exportApkg` (read; export only reads, and writes the file to the
-  Downloads folder or the app's `exports` folder) and `answer, undo, addTerm, addAllLearning, onTermStatus, mine, editNote,
+  noteTypes, stats, learningCount, heldBack, deckConfig, refreshPool, exportApkg` (read; export only reads, and writes the file to the
+  Downloads folder or the app's `exports` folder) and `answer, undo, addTerm, setMeaning, addAllLearning, onTermStatus, mine, editNote,
   suspend, suspendDeck, deleteDeck, moveCards, deleteCards, createDeck, setDeckConfig, setSetting, importApkg` (write). `addTerm` and `mine` take a
   `termId` or `language` + `text` (a missing term is created at status 1).
 - **Extension points.** `contributes.screens` open as tabs and, with `alst.ui.openScreen`, over whatever is open; their frame has

@@ -96,7 +96,16 @@ impl Observer for Obs {
         if result.is_ok() {
             // Archives that arrived are imported/installed in the background.
             let c = c.clone();
-            std::thread::spawn(move || reconcile(&c));
+            std::thread::spawn(move || {
+                // A parent set on the other device takes the word's card along here too (SPEC §11.4).
+                if let Some(state) = c.state()
+                    && let Ok(mut store) = state.store()
+                    && let Err(e) = alst_srs::link::follow_parents(&mut store)
+                {
+                    eprintln!("cards: {e}");
+                }
+                reconcile(&c)
+            });
         }
     }
 

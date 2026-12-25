@@ -4,6 +4,7 @@
 pub mod anki;
 pub mod concept;
 pub mod fsrs;
+pub mod link;
 pub mod pool;
 pub mod render;
 pub mod replay;
