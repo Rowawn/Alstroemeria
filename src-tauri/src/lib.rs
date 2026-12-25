@@ -225,6 +225,21 @@ fn rename_work(state: State<AppState>, work_id: String, title: String) -> Res<()
     state.store()?.rename_work(&work_id, &title).map_err(err)
 }
 
+#[tauri::command(async)]
+fn save_position(state: State<AppState>, place: alst_core::Place) -> Res<bool> {
+    state.store()?.save_position(&place).map_err(err)
+}
+
+#[tauri::command(async)]
+fn reading_position(state: State<AppState>, work_id: String) -> Res<Option<alst_core::ReadingPosition>> {
+    state.store()?.reading_position(&work_id).map_err(err)
+}
+
+#[tauri::command(async)]
+fn reading_positions(state: State<AppState>) -> Res<Vec<alst_core::ReadingPosition>> {
+    state.store()?.reading_positions().map_err(err)
+}
+
 /// What deleting a work would remove, for the confirmation.
 #[tauri::command(async)]
 fn work_deletion(state: State<AppState>, work_id: String) -> Res<alst_core::WorkDeletion> {
@@ -291,6 +306,8 @@ struct PartView {
     /// The part's media file and cue list (SPEC §8); `timing` is `parts.timing` parsed.
     media: Option<MediaView>,
     timing: Option<serde_json::Value>,
+    /// Where the learner is in this work, in this part or another (SPEC §4.6).
+    position: Option<alst_core::ReadingPosition>,
 }
 
 #[derive(Serialize)]
@@ -365,7 +382,8 @@ fn get_part_view(state: State<AppState>, part_id: String) -> Res<PartView> {
         None => None,
     };
     let timing = part.timing.as_deref().and_then(|t| serde_json::from_str(t).ok());
-    Ok(PartView { parts: store.list_parts(&work.id).map_err(err)?, work, part_id, rtl: lang.rtl, units, tokens, media, timing })
+    let position = store.reading_position(&work.id).map_err(err)?;
+    Ok(PartView { position, parts: store.list_parts(&work.id).map_err(err)?, work, part_id, rtl: lang.rtl, units, tokens, media, timing })
 }
 
 fn squash(text: &str) -> String {
@@ -491,6 +509,7 @@ fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, m
     // Which known concepts the part exposed the reader to (SPEC §11.6); no effect on scheduling.
     alst_srs::concept::emit_exposure(&mut store, &part_id, &alst_ext::srs_api::LangSeg(Some(&lang))).map_err(err)?;
     let created = if mark_known && !unknown.is_empty() { Some(store.create_terms(&work.language, &unknown, 99).map_err(err)?) } else { None };
+    store.finish_position(&part_id).map_err(err)?;
     state.forward_events(&app, &store);
     Ok(Finished { marked: created.map_or(0, |c| c.count), undo: created.map(|c| c.stamp.to_string()) })
 }
@@ -757,6 +776,9 @@ pub fn run() {
             set_transcript,
             list_works,
             rename_work,
+            save_position,
+            reading_position,
+            reading_positions,
             work_deletion,
             delete_work,
             list_parts,

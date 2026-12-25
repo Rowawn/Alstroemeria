@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick as rendered } from "svelte";
+  import { createSaver, firstBelow } from "./position";
   import { sync, syncApi } from "./sync.svelte";
-  import { api, mediaUrl, type Language, type PartView, type TermView, type Unit } from "./api";
+  import { api, mediaUrl, type Language, type PartView, type ReadingPosition, type TermView, type Unit } from "./api";
   import { clock, cueAt, groupUnits, repeatTarget } from "./cues";
   import { extHost, readerBridge } from "./ext";
   import type { MergedHints } from "./ext/hints";
@@ -16,8 +17,10 @@
   import Shortcuts from "./Shortcuts.svelte";
   import TermEditor from "./TermEditor.svelte";
 
-  let { partId, languages, onOpen, onBack }: {
+  let { partId, start, languages, onOpen, onBack }: {
     partId: string;
+    /** Open at this offset, to look at a sentence: the learner's place in the work stays where it is. */
+    start?: number;
     languages: Language[];
     onOpen: (partId: string) => void;
     onBack: () => void;
@@ -127,6 +130,8 @@
 
   function onPlay() {
     playing = true;
+    touched = true;
+    ended = false;
     playedAt = Date.now();
     if (!raf) raf = requestAnimationFrame(tick);
   }
@@ -135,13 +140,24 @@
     if (playing) listened += (Date.now() - playedAt) / 1000;
     playing = false;
     tick();
+    notePlace();
   }
 
   function onLoaded() {
     // A part later in a long file starts at its first cue.
-    if (player && cues?.length && player.currentTime === 0 && cues[0].start > 1000) player.currentTime = cues[0].start / 1000;
+    const ms = resumeMs() ?? (cues?.length && cues[0].start > 1000 ? cues[0].start : 0);
+    if (player && ms && player.currentTime === 0) player.currentTime = ms / 1000;
     if (player) player.playbackRate = rate;
     tick();
+    void place(); // the player has its height now
+  }
+
+  function onEnded() {
+    onPause();
+    if (idx === (view?.parts.length ?? 0) - 1) {
+      ended = true;
+      notePlace();
+    }
   }
 
   function seek(k: number, play = true) {
@@ -188,7 +204,13 @@
     try {
       const v = await api.partView(partId);
       if (gen !== loadGen) return; // a newer reload is on its way
+      const first = !view;
       view = v;
+      if (first) {
+        shownPlace = v.position?.readAt ?? 0;
+        void place();
+      }
+      else remotePlace(v.position);
     } catch (e) {
       if (gen !== loadGen) return;
       const id = needsLangData(e);
@@ -218,6 +240,14 @@
     if (t !== seenTick) {
       seenTick = t;
       void load();
+    }
+  });
+  let seenMoved = sync.moved;
+  $effect(() => {
+    const t = sync.moved;
+    if (t !== seenMoved) {
+      seenMoved = t;
+      if (view) void api.position(view.work.id).then(remotePlace).catch(() => {});
     }
   });
   let downloading = $state(false);
@@ -293,6 +323,7 @@
       const merged = await extHost.decorate(lang, v.units, tokens, r);
       if (gen !== runGen) return;
       hints = merged;
+      void place(); // readings above the words move the lines
       refreshPanels++;
     } catch (e) {
       console.warn("extensions failed", e);
@@ -313,6 +344,9 @@
       }
     };
     load();
+    // A text that fits the screen is never scrolled: staying with it counts as reading it.
+    const stay = setTimeout(() => view?.position?.partId !== partId && notePlace(true), 10_000);
+    return () => clearTimeout(stay);
   });
 
   $effect(() => {
@@ -323,6 +357,7 @@
   let closed = false;
   onDestroy(() => {
     closed = true;
+    saver.flush();
     reportListening();
     if (raf) cancelAnimationFrame(raf);
     runGen++;
@@ -483,6 +518,70 @@
     void reveal(i);
   }
 
+  // The learner's place (SPEC §4.6): the first word on screen, and the time in the recording.
+  const saver = createSaver((p) => api.savePosition(p));
+  /** The learner has scrolled, typed, clicked or played here; until then the text is put where they left it. */
+  let touched = false;
+  let ended = false;
+  let looking = 0;
+
+  /** Where this part opens: null for its beginning. */
+  function resumeAt() {
+    if (start !== undefined) return { offset: start, mediaMs: view?.timing?.cues.find((c) => start! < c.b)?.start ?? null };
+    const p = view?.position;
+    return p && p.partId === partId && !p.finished ? p : null;
+  }
+  const resumeMs = () => (touched ? null : (resumeAt()?.mediaMs ?? null));
+
+  async function place() {
+    await rendered();
+    const at = resumeAt();
+    if (touched || closed || !at?.offset) return;
+    const box = elementOf(findWord(units, Math.max(0, unitAt(at.offset)), 1))?.getBoundingClientRect();
+    // A player that sticks to the top covers what is under it.
+    if (box) window.scrollBy(0, box.top - (playerEl?.offsetHeight ?? 0) - 6);
+  }
+
+  function offsetNow(): number {
+    if (playing && cues?.[cur]) return cues[cur].a;
+    const words = textEl?.querySelectorAll<HTMLElement>(".w[data-i]") ?? [];
+    const { top } = readable();
+    const i = firstBelow(words.length, (k) => words[k].getBoundingClientRect().bottom, top + 2);
+    return i > 0 ? units[Number(words[i].dataset.i)].start : i < 0 && words.length ? units[Number(words[words.length - 1].dataset.i)].start : 0;
+  }
+
+  function mediaNow(): number | null {
+    // Without the file here, keep the time another device saved.
+    if (!player) return view?.position?.partId === partId ? view.position.mediaMs : null;
+    const ms = Math.round(player.currentTime * 1000);
+    return ms > 0 ? Math.min(ms, cues?.at(-1)?.end ?? ms) : null;
+  }
+
+  function notePlace(stayed = false) {
+    if (!view || closed || start !== undefined || !(touched || stayed)) return;
+    saver.note({ partId, offset: offsetNow(), mediaMs: mediaNow(), finished: ended });
+  }
+
+  function onScroll() {
+    if (touched && !looking) looking = requestAnimationFrame(() => ((looking = 0), notePlace()));
+  }
+
+  /** Another device saved a place while this text is open: follow it if the learner hasn't done anything here yet. */
+  function remotePlace(p: ReadingPosition | null) {
+    const old = view?.position;
+    if (!view || !p || touched || start !== undefined || p.readAt <= shownPlace) return;
+    shownPlace = p.readAt;
+    if (old !== p) view.position = p;
+    if (p.finished) return;
+    if (p.partId === partId) {
+      if (player && p.mediaMs) player.currentTime = p.mediaMs / 1000;
+      void place();
+    } else {
+      toast(`You were last in ${p.partTitle ?? `part ${p.partIndex + 1}`} on another device`, "info", { label: "Go there", run: () => !closed && onOpen(p.partId) });
+    }
+  }
+  let shownPlace = 0;
+
   async function reveal(i: number) {
     await rendered(); // opening the word window can move the text
     const { top, bottom } = readable();
@@ -511,7 +610,9 @@
     reportListening();
     const next = view?.parts[idx + 1];
     try {
+      saver.flush();
       const { marked, undo } = await api.finishPart(partId, markKnown, Date.now() - opened);
+      saver.stop(); // the place is now the next part
       if (marked && undo) {
         toast(`Marked ${marked} ${marked === 1 ? "word" : "words"} as known`, "info", { label: "Undo", run: () => undoFinish(undo) });
       }
@@ -599,7 +700,17 @@
     `w s${u.status}${range && i >= range.lo && i <= range.hi ? " sel" : ""}`;
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window
+  onkeydowncapture={() => (touched = true)}
+  onpointerdowncapture={() => (touched = true)}
+  onwheel={() => (touched = true)}
+  ontouchmove={() => (touched = true)}
+  onscroll={onScroll}
+  onblur={saver.flush}
+  onpagehide={saver.flush}
+  onkeydown={onKey}
+/>
+<svelte:document onvisibilitychange={() => document.hidden && saver.flush()} />
 {#if help}<Shortcuts onClose={() => (help = false)} />{/if}
 
 {#if error}
@@ -659,7 +770,8 @@
                 onfocus={letGo}
                 onplay={onPlay}
                 onpause={onPause}
-                onended={onPause}
+                onended={onEnded}
+                ontimeupdate={() => playing && notePlace()}
                 onseeked={tick}
                 onloadedmetadata={onLoaded}
                 onerror={onMediaError}
@@ -674,7 +786,8 @@
                 onfocus={letGo}
                 onplay={onPlay}
                 onpause={onPause}
-                onended={onPause}
+                onended={onEnded}
+                ontimeupdate={() => playing && notePlace()}
                 onseeked={tick}
                 onloadedmetadata={onLoaded}
                 onerror={onMediaError}

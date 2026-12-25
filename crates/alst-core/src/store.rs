@@ -3,7 +3,7 @@
 
 use crate::{Error, Result, hlc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Value};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -183,6 +183,36 @@ pub struct Part {
     pub word_count: i64,
     pub media_hash: Option<String>,
     pub timing: Option<String>,
+}
+
+/// A place in a part, as the reader saves it (SPEC §4.6).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub part_id: String,
+    /// UTF-16 offset in the part's text, as for tokens and cues.
+    pub offset: i64,
+    pub media_ms: Option<i64>,
+    pub finished: bool,
+}
+
+/// Where the learner is in a work.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingPosition {
+    pub work_id: String,
+    pub part_id: String,
+    pub part_title: Option<String>,
+    /// The part's place among the work's parts, from 0.
+    pub part_index: usize,
+    pub part_count: usize,
+    pub offset: i64,
+    pub media_ms: Option<i64>,
+    pub finished: bool,
+    /// When the learner was last there (ms).
+    pub read_at: i64,
+    /// How much of the work's words lie before it, 0 to 1.
+    pub progress: f64,
 }
 
 /// What deleting a work removes, for the confirmation (SPEC §4.5).
@@ -609,6 +639,118 @@ impl Store {
             }
         }
         Ok(gone)
+    }
+
+    /// Remember where the learner is in the work that has this part (SPEC §4.6). Returns false when nothing was written: the
+    /// place is the stored one, or the part has been deleted meanwhile, which a reader that is closing can't do anything about.
+    pub fn save_position(&mut self, place: &Place) -> Result<bool> {
+        let Some(work) = self
+            .conn
+            .query_row("SELECT p.work_id FROM parts p JOIN works w ON w.id = p.work_id WHERE p.id = ?1 AND p.deleted = 0 AND w.deleted = 0", [&place.part_id], |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        let (offset, media_ms) = (place.offset.max(0), place.media_ms.map(|m| m.max(0)));
+        let same = |(part, pos, ms, fin): (String, i64, Option<i64>, bool)| (part, pos, ms, fin) == (place.part_id.clone(), offset, media_ms, place.finished);
+        let stored = self
+            .conn
+            .query_row("SELECT part_id, pos, media_ms, finished FROM reading_positions WHERE id = ?1 AND deleted = 0", [&work], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        if stored.is_some_and(same) {
+            return Ok(false);
+        }
+        let now = hlc::wall_ms();
+        let stamp = self.clock.tick(now);
+        let site = self.site_id.clone();
+        let tx = self.conn.transaction()?;
+        let mut cols: Vec<(&str, Value)> = vec![
+            ("deleted", 0.into()),
+            ("part_id", place.part_id.clone().into()),
+            ("pos", offset.into()),
+            ("media_ms", media_ms.into()),
+            ("finished", i64::from(place.finished).into()),
+            ("read_at", (now as i64).into()),
+        ];
+        if tx.query_row("SELECT count(*) = 0 FROM reading_positions WHERE id = ?1", [&work], |r| r.get(0))? {
+            cols.push(("created_at", (now as i64).into()));
+        }
+        put_row(&tx, "reading_positions", &work, &cols, stamp, &site)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Where the learner is in a work, or `None` when it was never read or is gone.
+    pub fn reading_position(&self, work_id: &str) -> Result<Option<ReadingPosition>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT part_id, pos, media_ms, finished, read_at FROM reading_positions WHERE id = ?1 AND deleted = 0",
+                [work_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, bool>(3)?, r.get::<_, i64>(4)?)),
+            )
+            .optional()?;
+        let Some((mut part_id, mut offset, media_ms, finished, read_at)) = row else { return Ok(None) };
+        let parts = self.list_parts(work_id)?;
+        if !parts.iter().any(|p| p.id == part_id) {
+            // A transcript has replaced the part, or the part has not arrived yet.
+            let Some((id, at)) = self.replacement(work_id, &part_id, media_ms)? else { return Ok(None) };
+            (part_id, offset) = (id, at);
+        }
+        let Some(part_index) = parts.iter().position(|p| p.id == part_id) else { return Ok(None) };
+        let words = |p: &[PartInfo]| p.iter().map(|p| p.word_count).sum::<i64>() as f64;
+        let progress = if finished {
+            1.0
+        } else {
+            let length = self.get_part(&part_id)?.text.encode_utf16().count().max(1) as f64;
+            let here = (offset as f64 / length).min(1.0) * parts[part_index].word_count as f64;
+            (words(&parts[..part_index]) + here) / words(&parts).max(1.0)
+        };
+        let part_title = parts[part_index].title.clone();
+        Ok(Some(ReadingPosition { work_id: work_id.into(), part_id, part_title, part_index, part_count: parts.len(), offset, media_ms, finished, read_at, progress }))
+    }
+
+    /// Where reading goes on when the part it was in has been replaced: at the same moment of the same file, else at the part
+    /// now in its place.
+    fn replacement(&self, work_id: &str, old: &str, media_ms: Option<i64>) -> Result<Option<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT n.id, n.timing, n.media_hash IS o.media_hash FROM parts o JOIN parts n ON n.work_id = o.work_id AND n.deleted = 0 AND n.idx >= o.idx
+             WHERE o.id = ?1 AND o.work_id = ?2 ORDER BY n.idx",
+        )?;
+        let after: Vec<(String, Option<String>, bool)> = stmt.query_map([old, work_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+        let ms = media_ms.unwrap_or(0);
+        for (id, timing, _) in after.iter().filter(|(_, _, same_file)| *same_file) {
+            let timing: serde_json::Value = timing.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+            let cue = timing["cues"].as_array().and_then(|cues| cues.iter().find(|c| c["end"].as_i64().is_some_and(|end| end > ms)));
+            if let Some(cue) = cue {
+                return Ok(Some((id.clone(), cue["a"].as_i64().unwrap_or(0))));
+            }
+        }
+        Ok(after.into_iter().next().map(|(id, ..)| (id, 0)))
+    }
+
+    /// Where the learner is in every work in the library, latest first.
+    pub fn reading_positions(&self) -> Result<Vec<ReadingPosition>> {
+        let ids: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT r.id FROM reading_positions r JOIN works w ON w.id = r.id
+                 WHERE r.deleted = 0 AND w.deleted = 0 AND w.archived = 0 ORDER BY r.read_at DESC, r.id",
+            )?;
+            stmt.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
+        };
+        ids.iter().filter_map(|id| self.reading_position(id).transpose()).collect()
+    }
+
+    /// Reading a part to its end moves on to the next one, or finishes the work.
+    pub fn finish_position(&mut self, part_id: &str) -> Result<()> {
+        let part = self.get_part(part_id)?;
+        let parts = self.list_parts(&part.work_id)?;
+        let next = parts.iter().position(|p| p.id == part_id).and_then(|i| parts.get(i + 1));
+        let place = match next {
+            Some(p) => Place { part_id: p.id.clone(), ..Default::default() },
+            None => Place { part_id: part_id.into(), finished: true, ..Default::default() },
+        };
+        self.save_position(&place).map(|_| ())
     }
 
     /// What deleting a work would remove, for the confirmation.

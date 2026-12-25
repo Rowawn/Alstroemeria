@@ -42,7 +42,7 @@ export type UiBridge = {
   /** Show one of the extension's screens on top of whatever is open, with a payload for it (SPEC §11.1). */
   openScreen(extId: string, screenId: string, payload: unknown): void;
   /** Open a part in the reader ("Open in reader" on a review card). */
-  openPart(partId: string, start: number): void;
+  openPart(partId: string, start?: number): void;
   /** Ask the user for a file and upload it to the staging area; resolves with the upload id (null if cancelled). */
   pickFile(extId: string, accept: string): Promise<{ uploadId: string; name: string } | null>;
   /** Progress of a host-started job such as a transcription (`alst.progress`, SPEC §18.3). */
@@ -311,7 +311,7 @@ export class ExtensionHost {
         return null;
       }
       case "ui.openPart":
-        ui.openPart(String(p.partId ?? ""), Number(p.start ?? 0) || 0);
+        ui.openPart(String(p.partId ?? ""), p.start === undefined || p.start === null ? undefined : Number(p.start) || 0);
         return null;
       case "ui.pickFile":
         return ui.pickFile(info.id, String(p.accept ?? "").slice(0, 100));

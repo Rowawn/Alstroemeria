@@ -47,12 +47,21 @@
   });
   const overlayExt = $derived(screens.overlay ? extScreens.find((s) => s.ext.id === screens.overlay!.extId)?.ext : undefined);
   let partId = $state<string | null>(null);
+  /** Set when a card or a tool opened the part at a sentence, to look it up rather than to read on. */
+  let start = $state<number | undefined>();
+  let asked = $state(0);
+  function read(id: string | null) {
+    start = undefined;
+    partId = id;
+  }
   let error = $state("");
 
   // "Open in reader" from an extension screen: close the overlay and show the part.
   $effect(() => {
     if (nav.part) {
       partId = nav.part.partId;
+      start = nav.part.start;
+      asked++;
       nav.part = null;
       closeScreen();
     }
@@ -65,7 +74,7 @@
     const unlisten = listen<CoreEvent>("alst:event", (e) => extHost.deliverEvent(e.payload));
     // A double-clicked `.alpack` (file association): show the Library, which opens the review screen.
     const openPack = (path: string) => {
-      partId = null;
+      read(null);
       tab = "library";
       packInbox.path = path;
     };
@@ -82,12 +91,12 @@
         // Developer-only: on-device verification of the extension host (see selftest.ts).
         const selftest = await invoke<string | null>("selftest_enabled").catch(() => null);
         if (selftest?.startsWith("cjk")) {
-          (await import("$lib/selftest-cjk")).run(l, selftest, { openPart: (id) => (partId = id), closePart: () => (partId = null) });
+          (await import("$lib/selftest-cjk")).run(l, selftest, { openPart: read, closePart: () => read(null) });
         } else if (selftest?.startsWith("media")) {
-          (await import("$lib/selftest-media")).run(l, selftest, { openPart: (id) => (partId = id), closePart: () => (partId = null) });
+          (await import("$lib/selftest-media")).run(l, selftest, { openPart: read, closePart: () => read(null) });
         } else if (selftest !== null) {
           (await import("$lib/ext/selftest")).run(l, selftest, {
-            openPart: (id) => (partId = id),
+            openPart: read,
             showExtensions: () => (tab = "extensions"),
           });
         }
@@ -107,8 +116,8 @@
     <p class="error">{error}</p>
   {:else if languages}
     {#if partId}
-      {#key partId}
-        <Reader {partId} {languages} onOpen={(id) => (partId = id)} onBack={() => (partId = null)} />
+      {#key `${partId} ${asked}`}
+        <Reader {partId} {start} {languages} onOpen={read} onBack={() => read(null)} />
       {/key}
     {:else}
       <ReimportNotice onOpen={() => (tab = "dictionaries")} />
@@ -137,7 +146,7 @@
         {/if}
       </nav>
       {#if tab === "library"}
-        <Library {languages} onOpen={(id) => (partId = id)} />
+        <Library {languages} onOpen={read} />
       {:else if tab === "dictionaries"}
         <Dictionaries {languages} />
       {:else if tab === "languages"}

@@ -3,7 +3,7 @@
   import { needsLangData } from "./langdata-state.svelte";
   import { onMount } from "svelte";
   import { sync } from "./sync.svelte";
-  import { api, type Language, type PackInfo, type PackOpened, type PartInfo, type Work } from "./api";
+  import { api, type Language, type PackInfo, type PackOpened, type PartInfo, type ReadingPosition, type Work } from "./api";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { errorText } from "./langdata-state.svelte";
   import { packInbox } from "./pack-inbox.svelte";
@@ -20,6 +20,7 @@
   let expanded = $state<string | null>(null);
   let changing = $state<{ work: Work; action: "rename" | "delete" } | null>(null);
   let parts = $state<PartInfo[]>([]);
+  let places = $state<Record<string, ReadingPosition>>({});
 
   let tab = $state<"text" | "epub" | "url" | "media" | "podcast" | "youtube">("text");
   let ytdlp = $state(false); // YouTube tab only when yt-dlp is installed (desktop)
@@ -46,6 +47,7 @@
   async function refresh() {
     works = await api.works();
     packs = await api.packs().catch(() => []);
+    places = Object.fromEntries((await api.positions().catch(() => [])).map((p) => [p.workId, p]));
   }
 
   async function openPack(open: () => Promise<PackOpened>) {
@@ -133,9 +135,11 @@
     }
   }
 
-  let seenTick = sync.tick;
+  const howFar = (p: ReadingPosition | undefined) => (!p ? "" : p.finished ? " · finished" : ` · ${Math.round(p.progress * 100)}% read`);
+
+  let seenTick = sync.tick + sync.moved;
   $effect(() => {
-    const t = sync.tick;
+    const t = sync.tick + sync.moved;
     if (t !== seenTick) {
       seenTick = t;
       void refresh();
@@ -207,14 +211,18 @@
         <button class="work" onclick={() => open(w)}>
           <strong>{w.title}</strong>
           <span class="muted">
-            {w.language} · {w.kind}{w.author ? ` · ${w.author}` : ""}{w.partCount > 1 ? ` · ${w.partCount} parts` : ""}{#if Object.values(transcribing).some((j) => j.workId === w.id)}<span class="tag"> · transcribing…</span>{/if}
+            {w.language} · {w.kind}{w.author ? ` · ${w.author}` : ""}{w.partCount > 1 ? ` · ${w.partCount} parts` : ""}{howFar(places[w.id])}{#if Object.values(transcribing).some((j) => j.workId === w.id)}<span class="tag"> · transcribing…</span>{/if}
           </span>
         </button>
         <button aria-label={`Rename ${w.title}`} onclick={() => (changing = { work: w, action: "rename" })}>Rename</button>
         <button aria-label={`Delete ${w.title}`} onclick={() => (changing = { work: w, action: "delete" })}>Delete</button>
         </div>
         {#if expanded === w.id}
+          {@const p = places[w.id]}
           <ol class="parts">
+            {#if p && !p.finished}
+              <li><button class="primary" onclick={() => onOpen(p.partId)}>Continue: {p.partTitle ?? `Part ${p.partIndex + 1}`}</button></li>
+            {/if}
             {#each parts as p (p.id)}
               <li>
                 <button onclick={() => onOpen(p.id)}>{p.title ?? `Part ${p.idx + 1}`}</button>

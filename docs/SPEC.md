@@ -96,6 +96,7 @@ concepts       id, language, kind(lexeme|grammar|phrase), key, meta(json)
                -- the unit of knowledge; terms point to it; future SRS schedules on it (§11)
 terms          id, language, text, text_lc, lemma, concept_id, status, translation,
                reading, notes, tags(json), word_count
+reading_positions id(=works.id), part_id, pos, media_ms, finished, read_at   -- §4.6 (M12)
 term_parents   id, term_id, parent_id                -- many-to-many, as in Lute
 media          id(=sha256), mime, size, original_name -- file stored at media/<ab>/<hash>
 extension_state id(=extension id), enabled, settings(json), languages(json)
@@ -157,6 +158,26 @@ no longer shown once its work is gone; the card picks another. The row and its t
 
 The confirmation (`work_deletion`) says which files go and how large they are. An item deleted from a pack is offered again when the pack
 is opened, but unticked (`PlanItem.deleted`).
+
+### 4.6 Reading positions (M12, migration `0011_reading_positions.sql`)
+
+One synced row per work: the part, the UTF-16 offset in the part's text of the first word on screen (or of the cue being played), the
+playback time in the part's file, whether the work is finished, and when. An offset means the same on every screen size. All columns
+are written together with one clock, so **the latest reading wins as a whole**, including reading done on a device that was offline.
+
+- **Saving** (`save_position`, `ui/src/lib/position.ts`): one second after the learner stops moving, every 15 seconds while they keep moving or
+  playing, and at once when the reader closes, loses the focus or goes to the background. An unchanged place writes nothing, and a new one
+  replaces the row's `_changes` entries, so the log doesn't grow. It is saved only after the learner has done something in the text or stayed 10
+  seconds in a part they were not in before. So just opening a text on a device that is behind doesn't undo progress made elsewhere.
+- **Opening** a part that holds the place scrolls there and sets the player to the time, paused. Any other part opens at its beginning, and the
+  place moves there once the learner reads on. "Open in reader" on a card or in a tool (`openPart` with `start`) goes to that sentence and leaves
+  the place alone.
+- **Finishing** a part moves the place to the start of the next one; finishing the last part, or playing its recording to the end, marks the work
+  finished. Scrolling to the end does not. A finished work opens at the beginning, and reading in it again makes it unfinished.
+- **From another device while a text is open:** if the learner has not touched it yet, it follows; if the place is in another part, a
+  message offers to go there. Such a change alone doesn't reload the open text (`sync.moved`, not `sync.tick`).
+- A place in a part that a transcript replaced moves to the cue at the same playback time. A deleted work has no position.
+- `reading_position` and `reading_positions` add the part's title and number and `progress`, the share of the work's words before the place.
 
 ## 5. Text pipeline
 

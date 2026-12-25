@@ -33,6 +33,20 @@ export type Work = {
   sourceLicense: string | null;
   attribution: string | null;
 };
+/** A place in a part, as the reader saves it (SPEC §4.6). `offset` is a UTF-16 offset in the part's text. */
+export type Place = { partId: string; offset: number; mediaMs: number | null; finished: boolean };
+/** Where the learner is in a work. */
+export type ReadingPosition = Place & {
+  workId: string;
+  partTitle: string | null;
+  /** The part's place among the work's parts, from 0. */
+  partIndex: number;
+  partCount: number;
+  /** When the learner was last there (ms). */
+  readAt: number;
+  /** How much of the work's words lie before it, 0 to 1. */
+  progress: number;
+};
 /** What deleting a work removes (SPEC §4.5). */
 export type WorkDeletion = {
   title: string;
@@ -125,6 +139,8 @@ export type PartView = {
   tokens: Token[];
   media: MediaView | null;
   timing: Timing | null;
+  /** Where the learner is in this work, in this part or another. */
+  position: ReadingPosition | null;
 };
 export type TranscriptRef = { url: string; mime: string };
 export type Episode = {
@@ -231,10 +247,21 @@ export const mediaUrl = (hash: string) => convertFileSrc(hash, "alstmedia");
 
 const bytesOf = async (file: Blob) => new Uint8Array(await file.arrayBuffer());
 
+/** Commands run side by side, so what reads or moves the learner's place waits for a reader that is still saving it. */
+let placeSaved: Promise<unknown> = Promise.resolve();
+
 export const api = {
   languages: () => invoke<Language[]>("list_languages"),
   setFormWording: (language: string, wording: string) => invoke<void>("set_form_wording", { language, wording }),
   works: () => invoke<Work[]>("list_works"),
+  savePosition: (place: Place) => {
+    const save = invoke<boolean>("save_position", { place });
+    placeSaved = save.catch(() => {});
+    return save;
+  },
+  position: (workId: string) => placeSaved.then(() => invoke<ReadingPosition | null>("reading_position", { workId })),
+  /** Every work with a position, latest first. */
+  positions: () => placeSaved.then(() => invoke<ReadingPosition[]>("reading_positions")),
   renameWork: (workId: string, title: string) => invoke<void>("rename_work", { workId, title }),
   workDeletion: (workId: string) => invoke<WorkDeletion>("work_deletion", { workId }),
   deleteWork: (workId: string) => invoke<void>("delete_work", { workId }),
@@ -283,7 +310,7 @@ export const api = {
   ytdlpStatus: () => invoke<{ available: boolean; version: string | null }>("ytdlp_status"),
   importYoutube: (language: string, url: string) => invoke<Work>("import_youtube", { language, url }),
   logListen: (partId: string, seconds: number) => invoke<void>("log_listen", { partId, seconds }),
-  partView: (partId: string) => invoke<PartView>("get_part_view", { partId }),
+  partView: (partId: string) => placeSaved.then(() => invoke<PartView>("get_part_view", { partId })),
   openTerm: (language: string, text: string, logLookup: boolean) =>
     invoke<TermView>("open_term", { language, text, logLookup }),
   saveTerm: (language: string, text: string, patch: TermPatch, parents?: string[], key?: [string, number]) =>

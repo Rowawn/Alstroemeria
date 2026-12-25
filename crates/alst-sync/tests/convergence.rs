@@ -101,8 +101,17 @@ fn write(s: &Mutex<Store>, op: &Op) {
             s.create_work(w).unwrap();
         }
         Op::Rename { n, .. } => {
+            // Renames, deletes and reading positions, all of one work.
             if let Some(w) = s.list_works().unwrap().first() {
-                s.update_work(&w.id, WorkCol::Title, format!("title{n}").into()).unwrap();
+                match n % 3 {
+                    0 => s.update_work(&w.id, WorkCol::Title, format!("title{n}").into()).unwrap(),
+                    1 => drop(s.delete_work(&w.id).unwrap()),
+                    _ => {
+                        if let Some(p) = s.list_parts(&w.id).unwrap().last() {
+                            s.save_position(&alst_core::Place { part_id: p.id.clone(), offset: i64::from(*n), ..Default::default() }).unwrap();
+                        }
+                    }
+                }
             }
         }
         Op::ExtSet { key, val, .. } => s.ext_data_set("ext", &format!("k{key}"), &serde_json::json!(val)).unwrap(),

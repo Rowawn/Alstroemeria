@@ -7,6 +7,8 @@ their own versions.
 ## [Unreleased]
 
 ### Added
+- The app remembers where you are in each text, recording and video, and opens it there again, on your other devices too. The library shows how far
+  you are. Playback never starts by itself.
 - Library items can be renamed and deleted, on all your devices. Before deleting, the app says what goes (the text, and the audio or video
   if nothing else uses it) and what stays (your words, cards, reviews and history).
 - Keyboard shortcuts in the reader: arrows move between words and, with Shift, select a phrase; N and L go to the next new word or word
@@ -36,6 +38,7 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- "Open in reader" on a review card goes to the sentence instead of the beginning of the text.
 - A status picked just after extending a selection could be saved for the shorter one.
 - Review cards show example sentences from your library; until now only mined ones appeared.
 - A review no longer lowers a word you had marked higher than its card, and marking one form of a word as known no longer stops

@@ -10,9 +10,9 @@ export const screens = $state<{
 let nonce = 0;
 
 /** A part the extension asked the reader to open; the page shell takes it and clears it. */
-export const nav = $state<{ part: { partId: string; start: number } | null }>({ part: null });
+export const nav = $state<{ part: { partId: string; start?: number } | null }>({ part: null });
 
-export function openPart(partId: string, start: number) {
+export function openPart(partId: string, start?: number) {
   if (partId) nav.part = { partId, start };
 }
 
