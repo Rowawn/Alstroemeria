@@ -1344,6 +1344,7 @@
     }
     .fixing span {
       flex-basis: 100%;
+      min-height: 2lh; /* the next message mostly fits, so the text stays where it is */
     }
     .cue-now {
       min-height: 44px;
