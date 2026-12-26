@@ -9,6 +9,8 @@ body { font: var(--t-m, 15px)/1.45 var(--ui, system-ui, sans-serif); margin: 0; 
 .extra { color: var(--danger, #b3261e); text-decoration: line-through; }
 nav, .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 button, select, input, textarea { font: inherit; color: inherit; background: var(--panel, #fafafa); border: 1px solid var(--ctl-line, #ccc); border-radius: var(--r-ctl, 6px); padding: 8px 12px; min-height: 44px; }
+/* WebKit gives a select its own height and ignores ours unless it isn't drawn by the system; then it needs an arrow of its own. */
+select { appearance: none; padding-right: 28px; background: var(--panel, #fafafa) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 8px center; }
 button { cursor: pointer; }
 button:hover:not(:disabled) { background: var(--raised, #eee); }
 :focus-visible { outline: 2px solid var(--accent, #3b6fd4); outline-offset: 2px; }

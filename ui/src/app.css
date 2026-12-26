@@ -51,8 +51,12 @@ button,
 textarea {
   padding: var(--sp-2) var(--sp-3);
 }
+/* WebKit gives a select its own height and ignores ours unless it isn't drawn by the system; then it needs an arrow of its own. */
 select {
+  appearance: none;
   max-width: 100%;
+  padding-right: calc(var(--sp-3) + 16px);
+  background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E") no-repeat right var(--sp-2) center;
 }
 input[type="file"] {
   padding: var(--sp-1);

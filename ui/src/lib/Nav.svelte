@@ -122,7 +122,7 @@
   }
   select {
     border-color: transparent;
-    background: var(--raised);
+    background-color: var(--raised);
   }
   .sync {
     display: inline-flex;
@@ -220,7 +220,8 @@
     align-items: stretch;
   }
   :global(:root[data-menu="side"]) .tools select {
-    padding: 0 var(--sp-1);
+    padding: 0 16px 0 var(--sp-1);
+    background-position: right 3px center;
     font-size: var(--t-xs);
   }
   :global(:root[data-menu="side"]) .sync {
@@ -286,7 +287,8 @@
     }
     :global(:root[data-menu]) .tools select {
       font-size: inherit;
-      padding: 0 var(--sp-3);
+      padding: 0 calc(var(--sp-3) + 16px) 0 var(--sp-3);
+      background-position: right var(--sp-2) center;
     }
   }
 </style>
