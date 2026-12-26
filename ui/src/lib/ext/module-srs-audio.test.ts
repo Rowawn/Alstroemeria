@@ -19,7 +19,10 @@ describe("module.srs audio", () => {
       start: (s: string) => (log.push(`play ${s}`), () => log.push(`stop ${s}`)),
       onChange: (s: any) => seen.push(s),
     });
+    expect(audio.muted).toBe(true); // until told otherwise
+    audio.setMuted(false);
     audio.newSession();
+    seen = [];
   });
   afterEach(() => vi.useRealTimers());
 
@@ -72,5 +75,86 @@ describe("module.srs audio", () => {
     expect(log).toEqual(["play b"]);
     audio.setMuted(true);
     expect(log).toEqual(["play b", "stop b"]);
+  });
+});
+
+describe("module.srs mute", () => {
+  let kept: unknown;
+  let load: () => Promise<unknown>;
+  let told: boolean[];
+  let mute: any;
+  beforeEach(async () => {
+    [kept, told] = [null, []];
+    load = async () => kept;
+    const { createMute } = await import(/* @vite-ignore */ join(root, "extensions/module-srs/audio.js"));
+    mute = createMute({ load: () => load(), save: async (v: unknown) => void (kept = v), onChange: (s: boolean) => told.push(s) });
+  });
+
+  it("is silent until both the app and the kept mute have said that sound is fine", async () => {
+    expect(mute.silent).toBe(true);
+    await mute.read();
+    expect(mute.silent).toBe(true);
+    mute.setQuiet(false);
+    expect([mute.silent, told.at(-1)]).toEqual([false, false]);
+  });
+
+  it("understands every kept value, and is silent for one it doesn't know", async () => {
+    mute.setQuiet(false);
+    for (const [value, silent] of [[null, false], [false, false], ["unquiet", false], [true, true], ["quiet", true], ["later", true], [0, true]]) {
+      kept = value;
+      await mute.read();
+      expect([value, mute.silent]).toEqual([value, silent]);
+    }
+  });
+
+  it("is silent while the kept mute is read again and when it can't be, until the speaker is pressed", async () => {
+    mute.setQuiet(false);
+    await mute.read();
+    load = () => Promise.reject(new Error("disk"));
+    const reading = mute.read();
+    expect(mute.silent).toBe(true);
+    await reading;
+    expect(mute.silent).toBe(true);
+    await mute.press();
+    expect([mute.silent, kept]).toEqual([false, false]);
+  });
+
+  it("is silent during Quiet whatever is kept, also when Quiet comes on while the screen waits", async () => {
+    kept = false;
+    await mute.read();
+    mute.setQuiet(false);
+    mute.setQuiet(true);
+    expect(mute.silent).toBe(true);
+    await mute.read();
+    expect(mute.silent).toBe(true);
+    mute.setQuiet(false);
+    expect(mute.silent).toBe(false);
+  });
+
+  it("a press during Quiet gives sound until the learner leaves, and says so to the app; a second one takes it back", async () => {
+    mute.setQuiet(true);
+    await mute.read();
+    await mute.press();
+    expect([mute.silent, kept]).toEqual([false, "unquiet"]);
+    await mute.press();
+    expect([mute.silent, kept]).toEqual([true, "quiet"]);
+    await mute.press();
+    mute.leave();
+    await mute.read();
+    expect(mute.silent).toBe(true); // Quiet still shows on
+    mute.setQuiet(false);
+    expect(mute.silent).toBe(false);
+  });
+
+  it("a slow read doesn't undo a press", async () => {
+    let answer = (_: unknown) => {};
+    load = () => new Promise((r) => (answer = r));
+    mute.setQuiet(false);
+    const reading = mute.read();
+    await mute.press(); // on
+    await mute.press(); // off
+    answer(false);
+    await reading;
+    expect([mute.silent, kept]).toEqual([true, true]);
   });
 });

@@ -136,9 +136,11 @@ counts a minute per line and a meaning 20 s: neither is measured. Word counts ar
 exercises (§4.3; at most 5 minutes each). A part both read and heard on a day counts once, with the longer time. Time in a part that was not finished is not
 recorded, and the chart says so.
 
-**Quiet** lasts until it is switched off, for all languages. It plans no listening or shadowing (adding meanings instead) and mutes Review by writing `"quiet"`
-to the mute of the extension behind Review (`storage.local`, key `audio.muted`, §11.9). Switching it off clears only that value, so a mute the learner
-set stays. Turning the sound on in Review ends Quiet. The reader's player still plays when pressed.
+**Quiet** lasts until it is switched off, for all languages. It plans no listening or shadowing (adding meanings instead) and silences Review in two ways. Every
+screen gets the `quiet` event (§11.1), and the review screen is silent while it is on, whatever is stored. Also `"quiet"` is written to the mute of the extension
+behind Review (`storage.local`, key `audio.muted`, §11.9), one switch at a time with the last one winning. Switching it off clears only that value, so a mute
+the learner set stays. Turning the sound on in Review during Quiet stores `"unquiet"`, and Home then ends Quiet; `false` alone never does. The reader's
+player still plays when pressed.
 
 ### 3.3 The Library (M12)
 
@@ -1320,8 +1322,8 @@ status only" option; app-made vocabulary cards default to concept cards with rot
     `alstmedia:` URLs for images and audio). **Where it appears (M12):** `place: "review"` or `"practice"` asks for that place of
     the menu; the first enabled extension that asks gets it, and the app knows nothing else about it. Screens of extensions with
     `contributes.transcribers` are shown inline in Settings → Transcription. All others are listed in Settings.
-    **Events (M12),** through `alst.on` (`sdk/panel.js`), sent when the screen loads and on change: `language` (the active language's id)
-    and `visible`. Screens in Review and Practice stay loaded when the learner goes elsewhere, so that a session is still there on
+    **Events (M12),** through `alst.on` (`sdk/panel.js`), sent when the screen loads and on change: `language` (the active language's id),
+    `quiet` (§3.2) and `visible`. Screens in Review and Practice stay loaded when the learner goes elsewhere, so that a session is still there on
     return: on `visible: false` they must stop sound and recording, and on `true` read again what may have changed.
   - `contributes.termActions: [{ id, title, command }]` — buttons in the term editor and the word
     popup. The host calls the extension's command with
@@ -1488,6 +1490,9 @@ Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
 - **Opened by Home (M12, §3.2),** with an `open` event: `{view: "review"}` starts the deck that has cards (the deck list when several have, a
   waiting session goes on), `{view: "meanings"}` goes to the words without a meaning. The mute is read again whenever the screen comes into view;
   `"quiet"` means muted by Quiet, and the speaker replaces it.
+- **Silent unless known otherwise (`createMute` in `audio.js`):** sound needs both the app's word that Quiet is off and a stored mute that was read and
+  is off. While either is unknown, being read or unreadable, or the stored value is one it doesn't know, Review is silent and the speaker shows it. Pressing the speaker turns the
+  sound on in any case; during Quiet only until the learner leaves the screen, when Quiet either has ended or silences it again.
 - **Browse:** search notes and cards by text, deck, tag, state; edit fields; suspend, delete, move.
 - **Stats:** due forecast (30 days), reviews per day, true retention, cards by state.
 - **Import / export** of `.apkg`.

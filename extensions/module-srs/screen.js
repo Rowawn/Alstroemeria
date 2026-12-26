@@ -1,7 +1,7 @@
 // The SPA behind the module's "Review" tab (SPEC §11.9): decks and review, browse, stats, files, settings, and the
 // sentence-mining dialog. It talks to the host only through `alst.srs.*` (panel.js).
 import { alst } from "./panel.js";
-import { createReviewAudio } from "./audio.js";
+import { createMute, createReviewAudio } from "./audio.js";
 
 const app = document.getElementById("app");
 const tz = -new Date().getTimezoneOffset();
@@ -199,8 +199,7 @@ function firstSound(card, side) {
 
 const speakerText = $("span");
 const speaker = $("button", { className: "speaker", on: { click: () => {
-  audio.setMuted(!audio.muted);
-  alst.storage.local.set(MUTED_KEY, audio.muted).catch((e) => { state.error = e.message; render(); });
+  mute.press().catch((e) => { state.error = e.message; render(); });
 } } });
 speaker.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 <path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path class="waves" d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/><path class="cross" d="m17 9 5 6m0-6-5 6"/></svg>`;
@@ -224,10 +223,14 @@ const audio = createReviewAudio({
   },
   onChange: showSpeaker,
 });
-showSpeaker({ muted: false, countdown: 0 });
-// "quiet": muted by the app's Quiet switch, which takes back only its own mute. A press on the speaker is the learner's.
-const loadMuted = () => alst.storage.local.get(MUTED_KEY).then((m) => audio.setMuted(m === true || m === "quiet"), () => {});
-let mutedLoaded = loadMuted();
+showSpeaker({ muted: true, countdown: 0 });
+const mute = createMute({
+  load: () => alst.storage.local.get(MUTED_KEY),
+  save: (value) => alst.storage.local.set(MUTED_KEY, value),
+  onChange: (silent) => audio.setMuted(silent),
+});
+let mutedLoaded = mute.read();
+alst.on("quiet", (on) => mute.setQuiet(on === true));
 window.addEventListener("pagehide", () => audio.stop());
 
 /** The card's own play button: muted means silent, so say why nothing is heard. */
@@ -506,10 +509,12 @@ alst.on("language", (id) => {
 alst.on("visible", (yes) => {
   state.hidden = !yes;
   if (yes) {
-    mutedLoaded = loadMuted();
+    mutedLoaded = mute.read();
     refreshDecks();
+  } else {
+    audio.stop();
+    mute.leave();
   }
-  else audio.stop();
 });
 
 render().catch((e) => { app.textContent = e.message; });

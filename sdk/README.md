@@ -87,6 +87,7 @@ consistent. Background is reserved for term status.
   alst.on("refresh", () => {});                         // the reader's data changed
   alst.on("language", (id) => {});                      // screens: the language chosen in the app, now and on change
   alst.on("visible", (yes) => {});                      // screens: hidden ones may stay loaded; stop sound and recording
+  alst.on("quiet", (on) => {});                         // screens: while on, no sound the learner didn't ask for
   alst.ui.openTerm("es", "hola");
 </script>
 ```

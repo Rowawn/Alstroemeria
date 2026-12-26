@@ -4,6 +4,7 @@
   import { themeVariables } from "./ext/render";
   import type { ExtInfo } from "./ext/types";
   import { mediaUrl } from "./api";
+  import { options } from "./options.svelte";
 
   // Full-size sandboxed iframe for an extension screen (SPEC §11.1), same protocol as panels (§6.9.7): opaque origin, no
   // network, calls relayed by this host. `payload` is sent when the frame is ready and again when it changes (`open` event).
@@ -70,7 +71,10 @@
     };
   });
 
-  // In this order, so that a screen knows its language before it is asked to open something.
+  // In this order, so that a screen knows its language and whether it may make sound before it is asked to open something.
+  $effect(() => {
+    if (ready) post({ type: "alst-event", name: "quiet", payload: options.quiet === "on" });
+  });
   $effect(() => {
     if (ready) post({ type: "alst-event", name: "language", payload: language });
   });

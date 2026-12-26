@@ -13,7 +13,7 @@
   import { caption, share, size, where } from "./library";
   import { options } from "./options.svelte";
   import * as plans from "./plan";
-  import { applyQuiet, readMuted, type Muted } from "./quiet";
+  import { applyQuiet, checkQuiet, type Muted } from "./quiet";
   import { route } from "./route.svelte";
   import { sync } from "./sync.svelte";
   import { FEW_WORDS } from "./setup.svelte";
@@ -138,25 +138,18 @@
   $effect(() => {
     const ext = review;
     if (!ext) return;
-    const quiet = untrack(() => options.quiet === "on");
-    readMuted(ext)
-      .then(async (now) => {
-        // The learner turned Review's sound on again there: then it isn't quiet any more.
-        if (quiet && now === false) setQuiet(false);
-        else muted = quiet ? await applyQuiet(ext, true) : now;
-      })
-      .catch(() => {});
+    checkQuiet(ext, () => options.quiet === "on", () => setQuiet(false)).then((now) => (muted = now)).catch(() => {});
   });
   function setQuiet(on: boolean) {
     options.set("quiet", on ? "on" : "off");
     if (o && plan) keep(plans.makePlan(o, cards, plan.minutes, can, plan));
-    if (review) applyQuiet(review, on).then((m) => (muted = m)).catch((e) => (error = `Review's sound could not be switched: ${e}`));
+    if (review) applyQuiet(review, on).then((m) => (muted = m ?? muted)).catch((e) => (error = `Review's sound could not be switched: ${e}`));
   }
   const soundNote = $derived.by(() => {
     if (options.quiet === "off") return "";
     const off = "No listening or speaking in the plan. Audio you start yourself in a text still plays.";
-    if (!review || muted === null) return off;
-    return muted === "quiet"
+    if (!review) return off;
+    return muted !== true
       ? `${off} Review makes no sound on this device until you turn Quiet off.`
       : `${off} You had already muted Review on this device, and it stays muted when you turn Quiet off.`;
   });

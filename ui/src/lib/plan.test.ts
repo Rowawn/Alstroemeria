@@ -160,6 +160,6 @@ describe("what Home shows", () => {
 });
 
 it("Quiet takes back its own mute and no other", () => {
-  expect([muteFor(true, false), muteFor(true, true), muteFor(true, "quiet")]).toEqual(["quiet", null, null]);
-  expect([muteFor(false, "quiet"), muteFor(false, true), muteFor(false, false)]).toEqual([false, null, null]);
+  expect([muteFor(true, false), muteFor(true, true), muteFor(true, "quiet"), muteFor(true, "unquiet")]).toEqual(["quiet", null, null, "quiet"]);
+  expect([muteFor(false, "quiet"), muteFor(false, true), muteFor(false, false), muteFor(false, "unquiet")]).toEqual([false, null, null, false]);
 });

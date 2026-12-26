@@ -8,6 +8,7 @@
 //   alst.on("open", (payload) => ...);                          // a screen was opened with a payload (alst.ui.openScreen)
 //   alst.on("language", (id) => ...);                           // screens: the language chosen in the app, now and on change
 //   alst.on("visible", (yes) => ...);                           // screens: hidden ones may stay loaded; stop sound and recording
+//   alst.on("quiet", (on) => ...);                              // screens: while on, no sound the learner didn't ask for
 // The host also sends the app's theme, applied here as CSS variables on <html> (--bg, --fg, --accent, --role-*, ...).
 
 let nextId = 1;
@@ -31,7 +32,7 @@ window.addEventListener("message", (e) => {
     if (typeof m.mediaBase === "string") mediaBase = m.mediaBase;
     document.documentElement.dataset.alstTheme = "ready";
   } else if (m.type === "alst-event") {
-    if (["open", "language", "visible"].includes(m.name)) latest.set(m.name, m.payload);
+    if (["open", "language", "visible", "quiet"].includes(m.name)) latest.set(m.name, m.payload);
     for (const cb of listeners.get(m.name) ?? []) cb(m.payload);
   }
 });
@@ -49,7 +50,7 @@ export const alst = {
   call: request,
   /** Send a message to the extension worker's `onPanelMessage` and get its reply. */
   send: (msg) => request("panel.message", msg),
-  /** Subscribe to host notifications: `"refresh"`, `"open"`, `"language"`, `"visible"`. */
+  /** Subscribe to host notifications: `"refresh"`, `"open"`, `"language"`, `"visible"`, `"quiet"`. */
   on(name, cb) {
     if (!listeners.has(name)) listeners.set(name, new Set());
     listeners.get(name).add(cb);
