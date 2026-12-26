@@ -841,7 +841,8 @@ deduplicated and sync-friendly. The synced `media` row (`id` = hash, `mime`, `si
   Half-finished uploads are deleted at startup. Downloads (podcast audio) stream into the same store, max 2 GiB per file.
 - **Playback** uses the `alstmedia://` protocol (`http://alstmedia.localhost/<hash>` on Windows/Android) with `Range`
   support, and `media-src` in the CSP. A request is answered with at most 8 MiB, so a plain GET of a big file is still
-  bounded. The UI builds URLs with `convertFileSrc(hash, "alstmedia")`.
+  bounded. The UI builds URLs with `convertFileSrc(hash, "alstmedia")`. Files are read off the
+  window's thread, which must not wait for the store.
 - **Files of deleted works** (`released_media`): a file that a deleted work or replaced part had, and that no live part, dictionary,
   extension package, note, note media or extension data names, is deleted from this device: after a delete, after a sync and at start. Each device
   decides this for itself from the synced rows. The `media` row is **not** tombstoned, since another device may just have imported the

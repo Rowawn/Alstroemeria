@@ -769,7 +769,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .register_uri_scheme_protocol("alstext", ext::serve)
-        .register_uri_scheme_protocol("alstmedia", media::serve)
+        .register_asynchronous_uri_scheme_protocol("alstmedia", media::serve)
         .setup(|app| {
             let dir = match std::env::var_os("ALST_DATA_DIR") {
                 Some(d) => PathBuf::from(d),

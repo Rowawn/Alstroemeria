@@ -257,15 +257,21 @@ fn serve_recording(state: &AppState, request: &HttpRequest<Vec<u8>>, id: &str) -
 }
 
 /// `alstmedia://localhost/<hash>` on macOS/Linux, `http://alstmedia.localhost/<hash>` on Windows/Android.
-pub fn serve(ctx: UriSchemeContext<'_, Wry>, request: HttpRequest<Vec<u8>>) -> Response<Vec<u8>> {
+pub fn serve(ctx: UriSchemeContext<'_, Wry>, request: HttpRequest<Vec<u8>>, answer: tauri::UriSchemeResponder) {
+    // Requests arrive on the window's thread, which must wait neither for the store nor for the disk.
+    let app = ctx.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || answer.respond(file(&app, &request)));
+}
+
+fn file(app: &tauri::AppHandle, request: &HttpRequest<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() == tauri::http::Method::OPTIONS {
         return respond(StatusCode::NO_CONTENT, "text/plain", vec![], &[]);
     }
-    let Some(state) = ctx.app_handle().try_state::<AppState>() else {
+    let Some(state) = app.try_state::<AppState>() else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, "starting");
     };
     if let Some(id) = request.uri().path().strip_prefix("/rec/") {
-        return serve_recording(&state, &request, id);
+        return serve_recording(&state, request, id);
     }
     let hash = request.uri().path().rsplit('/').next().unwrap_or("").to_string();
     if !core_media::is_hash(&hash) {
