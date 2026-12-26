@@ -684,8 +684,11 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
   position, sync that tries again.
 - Stage 4 (§3.4): everything but a published frequency list. Its licence is open; the check works with a file the user picks.
 - Stage 5 (§8.6): "Fix timing" in the reader, with undo, synced.
-- **Not verified:** any of it on a real phone (Android's Back, the on-screen keyboard, speed, dictionary import time and size) or on Windows; the packaged app
-  and the system's own web view (the screens were checked in Chrome, against a development build); sync between two real devices (only between two
+- Checked in the packaged macOS app with the system's own web view, on a copy of a real database: the upgrade (nothing lost, a second start changes
+  nothing), start, Home, Library, opening parts and words, Review, saving, importing two large dictionaries while using the app, dark mode.
+  This was an Intel build started without network or sound, with audio other than silence left out.
+- **Not verified:** any of it on a real phone (Android's Back, the on-screen keyboard, speed, dictionary import time and size) or on Windows; an
+  Apple silicon build, and light mode in the system's web view; sync between two real devices (only between two
   stores or services in tests); real sound, video and microphone; screen readers; Japanese and Korean on most new screens.
 - **Left:** those checks and M11 step 8 on devices; the frequency list; measuring the two large dictionaries on the phone before they sync there; the
   release for macOS, Android and Windows; then the seven days of use.
