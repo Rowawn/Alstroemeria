@@ -257,7 +257,7 @@ fn delete_work(state: State<AppState>, work_id: String) -> Res<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_works(state: State<AppState>) -> Res<Vec<Work>> {
     state.store()?.list_works().map_err(err)
 }
@@ -296,7 +296,7 @@ fn part_glance(state: State<AppState>, part_id: String, offset: usize) -> Res<Gl
     Ok(Glance { text: alst_text::reader::excerpt(&part.text, offset, 240), new_words: alst_text::reader::new_words(&units).len() })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_parts(state: State<AppState>, work_id: String) -> Res<Vec<PartInfo>> {
     state.store()?.list_parts(&work_id).map_err(err)
 }

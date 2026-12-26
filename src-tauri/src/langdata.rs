@@ -26,7 +26,7 @@ fn keep_as_media(state: &AppState, zip: &std::path::Path, id: &str) -> Res<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn langdata_status(state: State<AppState>) -> Vec<Status> {
     langdata::status(&state.data_dir)
 }

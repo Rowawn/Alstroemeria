@@ -21,7 +21,7 @@ pub(crate) fn reload(state: &AppState) -> Res<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_extensions(state: State<AppState>) -> Res<ExtensionList> {
     let reg = state.registry()?;
     let store = state.store()?;

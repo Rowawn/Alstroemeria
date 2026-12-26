@@ -77,6 +77,7 @@ their own versions.
 
 ### Fixed
 - Opening a word in a long text is faster.
+- While a dictionary was being imported, the window could stop for up to about half a second when you opened or saved a word.
 - While a recording plays, its current sentence no longer slips under the player or the word window.
 - A text opened where you left off no longer has that line hidden behind the menu.
 - The menu's items no longer overlap the language in a small window.

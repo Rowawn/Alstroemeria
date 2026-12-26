@@ -31,7 +31,7 @@ fn feed_url(app: &tauri::AppHandle) -> Option<String> {
     app.config().plugins.0.get("updater")?.get("endpoints")?.get(0)?.as_str().map(String::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_info(app: tauri::AppHandle, state: State<AppState>) -> Res<UpdateInfo> {
     let auto_check = core_update::auto_check(state.store()?.local_conn());
     Ok(UpdateInfo { version: app.package_info().version.to_string(), auto_check, can_install: CAN_INSTALL })

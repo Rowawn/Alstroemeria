@@ -802,8 +802,9 @@ who produces the bundle, not what is stored. Until then the `importers` key is a
   everything specific to it in `extensions/lang-es/form-descriptions.json`, including the rule that a one-word "present
   perfect" is the preterite. The wording is chosen per language in the synced setting `words.formWording.<language>`,
   default `en`.
-- **Importing (M12).** Rows are read one at a time and written in transactions of 20,000, so a word can be saved during an
-  import. Until it is complete the dictionary has `building = 1` and nothing uses it. A replaced or deleted one has `building = 2`: it is out of use
+- **Importing (M12).** Rows are read one at a time and written in transactions of about 50 ms each (`Pace`: the number of rows
+  follows what the last one took), so a word can be opened and saved during an import. Commands the app calls while the user does something else
+  are `#[tauri::command(async)]`: the others run on the window's thread, which must not wait for the store. Until it is complete the dictionary has `building = 1` and nothing uses it. A replaced or deleted one has `building = 2`: it is out of use
   at once and removed in the background, also in batches on a connection of its own. One import runs at a time (`BUILDING`); the lock order is
   `BUILDING`, then the store, so nothing holds the store while an import runs. `reconcile` clears what an interruption left. `local_dict_dicts.format` is the importer's version: at start, indexes with an older one are built again from the
   stored archive, and the old index serves until then (this needs its size in free space). Without an archive the app asks

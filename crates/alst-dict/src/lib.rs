@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 mod entry;
 mod forms;
@@ -76,8 +77,8 @@ pub struct LookupResult {
 
 /// Version of what an import stores. Raise it when `entry::parse` changes; `reconcile` then builds older indexes again.
 const FORMAT: i64 = 1;
-/// Rows written per transaction, so that a long import never keeps the reader from saving a word.
-const BATCH: usize = 20_000;
+/// How long one transaction of an import may take: whatever else writes (a word that is saved, or opened) waits for it.
+const TURN: Duration = Duration::from_millis(50);
 /// Page cache while writing, in KiB (negative, for SQLite): the index on the term is written all over.
 const CACHE: i64 = -64 * 1024;
 /// One import or rebuild at a time, in this process.
@@ -111,6 +112,24 @@ pub fn import_archive(store: &Mutex<alst_core::Store>, conn: &mut Connection, me
     info.source_id = Some(hash);
     apply_order(conn)?; // a dictionary imported again takes its old place
     Ok(info)
+}
+
+/// How many rows to write per transaction, so that it takes about `TURN`. The same number takes longer as the index grows,
+/// and on a slower device.
+struct Pace {
+    rows: usize,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self { rows: 1_000 }
+    }
+
+    /// The last transaction wrote `rows` rows and took this long.
+    fn took(&mut self, time: Duration) {
+        let fit = self.rows as f64 * TURN.as_secs_f64() / time.as_secs_f64().max(1e-6);
+        self.rows = (fit as usize).clamp(self.rows / 4, self.rows * 2).clamp(200, 20_000);
+    }
 }
 
 /// Entries are written in batches under a dictionary marked as `building`, which nothing uses until it is complete.
@@ -194,7 +213,9 @@ fn term_row(row: &[Value], version: i64) -> Option<TermRow> {
 
 fn write_terms<R: Read + std::io::Seek>(conn: &mut Connection, zip: &mut zip::ZipArchive<R>, id: i64, version: i64) -> Result<i64> {
     let mut count = 0;
-    let mut write = |rows: &mut Vec<TermRow>| -> Result<()> {
+    let mut pace = Pace::new();
+    let mut write = |rows: &mut Vec<TermRow>, pace: &mut Pace| -> Result<()> {
+        let started = Instant::now();
         let tx = conn.transaction()?;
         {
             let mut insert = tx.prepare_cached(
@@ -206,18 +227,19 @@ fn write_terms<R: Read + std::io::Seek>(conn: &mut Connection, zip: &mut zip::Zi
             }
         }
         tx.commit()?;
+        pace.took(started.elapsed());
         count += rows.len() as i64;
         rows.clear();
         Ok(())
     };
-    let mut rows = Vec::with_capacity(BATCH);
+    let mut rows = Vec::new();
     for bank in banks(zip, "term_bank_") {
         each_row(&read_file(zip, &bank)?, |row| {
             rows.extend(term_row(&row, version));
-            if rows.len() < BATCH { Ok(()) } else { write(&mut rows) }
+            if rows.len() < pace.rows { Ok(()) } else { write(&mut rows, &mut pace) }
         })?;
     }
-    write(&mut rows)?;
+    write(&mut rows, &mut pace)?;
     Ok(count)
 }
 
@@ -265,11 +287,13 @@ fn purge(conn: &Connection, id: i64) -> Result<()> {
     for table in ["local_dict_entries", "local_dict_meta"] {
         let sql = format!("DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE dict_id = ?1 LIMIT ?2)");
         let mut stmt = conn.prepare(&sql)?;
+        let mut pace = Pace::new();
         loop {
-            let started = std::time::Instant::now();
-            if stmt.execute(params![id, BATCH as i64])? < BATCH {
+            let started = Instant::now();
+            if stmt.execute(params![id, pace.rows as i64])? < pace.rows {
                 break;
             }
+            pace.took(started.elapsed());
             std::thread::sleep(started.elapsed() / 2); // a turn for whoever waits to write
         }
     }
@@ -380,7 +404,9 @@ fn normalize_rules(rules: &str) -> String {
 /// (when the bank gives one) goes in its own column.
 fn import_meta<R: Read + std::io::Seek>(conn: &mut Connection, zip: &mut zip::ZipArchive<R>, dict_id: i64) -> Result<i64> {
     let mut count = 0;
-    let mut write = |rows: &mut Vec<(String, String, String, Value)>| -> Result<()> {
+    let mut pace = Pace::new();
+    let mut write = |rows: &mut Vec<(String, String, String, Value)>, pace: &mut Pace| -> Result<()> {
+        let started = Instant::now();
         let tx = conn.transaction()?;
         {
             let mut insert = tx.prepare_cached("INSERT INTO local_dict_meta (dict_id, term, reading, mode, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
@@ -389,6 +415,7 @@ fn import_meta<R: Read + std::io::Seek>(conn: &mut Connection, zip: &mut zip::Zi
             }
         }
         tx.commit()?;
+        pace.took(started.elapsed());
         count += rows.len() as i64;
         rows.clear();
         Ok(())
@@ -405,10 +432,10 @@ fn import_meta<R: Read + std::io::Seek>(conn: &mut Connection, zip: &mut zip::Zi
                 _ => None,
             };
             rows.extend(parsed.filter(|_| !term.is_empty()).map(|(reading, data)| (term.to_string(), reading, mode.to_string(), data)));
-            if rows.len() < BATCH { Ok(()) } else { write(&mut rows) }
+            if rows.len() < pace.rows { Ok(()) } else { write(&mut rows, &mut pace) }
         })?;
     }
-    write(&mut rows)?;
+    write(&mut rows, &mut pace)?;
     Ok(count)
 }
 
@@ -1260,11 +1287,33 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn a_transaction_of_an_import_stays_short() {
+        // 100,000 rows a second on an empty index, then 10,000 when it is large, then fast again.
+        let mut pace = Pace::new();
+        let mut write = |per_second: usize| {
+            let time = Duration::from_secs_f64(pace.rows as f64 / per_second as f64);
+            pace.took(time);
+            time
+        };
+        (0..10).for_each(|_| drop(write(100_000)));
+        assert_eq!(write(100_000), TURN);
+        write(10_000); // one is too long, the next ones aren't
+        (0..3).for_each(|_| drop(write(10_000)));
+        assert_eq!(write(10_000), TURN);
+        (0..10).for_each(|_| drop(write(100_000)));
+        assert_eq!(write(100_000), TURN);
+        // A stall doesn't bring it to a halt, and a clock that says nothing doesn't bring back long ones.
+        pace.took(Duration::from_secs(3600));
+        assert!(pace.rows >= 200);
+        (0..50).for_each(|_| pace.took(Duration::ZERO));
+        assert!(pace.rows <= 20_000);
+    }
+
     /// An import never waits for another one with the store in its hands: that would freeze the app for minutes.
     #[test]
     fn the_store_stays_free_while_imports_wait_for_each_other() {
         use std::sync::{Arc, mpsc};
-        use std::time::{Duration, Instant};
         const LONG: Duration = Duration::from_secs(60);
         let dir = std::env::temp_dir().join(format!("alst-dict-wait-{}", alst_core::store::new_id()));
         let db = dir.join("a.db");

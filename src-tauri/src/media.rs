@@ -152,7 +152,7 @@ pub async fn import_youtube(state: State<'_, AppState>, language: String, url: S
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn log_listen(app: tauri::AppHandle, state: State<AppState>, part_id: String, seconds: f64) -> Res<()> {
     if !(seconds.is_finite() && seconds >= 1.0) {
         return Ok(());

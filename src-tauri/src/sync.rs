@@ -396,7 +396,7 @@ fn ctx(state: &AppState) -> Res<Arc<SyncCtx>> {
 
 // ---- commands -------------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_overview(state: State<AppState>) -> Res<serde_json::Value> {
     Ok(ctx(&state)?.overview_json())
 }

@@ -130,7 +130,7 @@ pub struct PackInfo {
     item_count: usize,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_packs(state: State<AppState>) -> Res<Vec<PackInfo>> {
     Ok(state
         .store()?
