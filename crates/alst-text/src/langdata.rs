@@ -83,9 +83,14 @@ pub fn pinned_for(id: &str) -> Option<Pinned> {
     pinned().into_iter().find(|p| p.id == id)
 }
 
-/// A pin whose hash is all zeros is a placeholder from before the package was published.
-fn is_published(p: &Pinned) -> bool {
+/// A pin whose hash is all zeros is a placeholder from before the package was made.
+fn is_made(p: &Pinned) -> bool {
     p.sha256.chars().any(|c| c != '0')
+}
+
+/// Whether it can be downloaded. A package that is made but has no address yet can only be installed from a file.
+fn is_published(p: &Pinned) -> bool {
+    is_made(p) && !p.url.is_empty()
 }
 
 pub fn label(id: &str) -> &'static str {
@@ -168,7 +173,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 
 /// The pinned package whose zip has this sha256 (the media-store id of a stored package is that hash).
 pub fn pinned_by_hash(sha256: &str) -> Option<Pinned> {
-    pinned().into_iter().find(|p| is_published(p) && p.sha256 == sha256)
+    pinned().into_iter().find(|p| is_made(p) && p.sha256 == sha256)
 }
 
 /// Install the zip at `zip_path`. Refused unless its sha256 is pinned. Returns the package id.
@@ -183,7 +188,7 @@ fn install_zip_with(data: &Path, zip_path: &Path, pins: &[Pinned]) -> Result<Str
     let sum = sha256_file(zip_path)?;
     let pin = pins
         .iter()
-        .find(|p| is_published(p) && p.sha256 == sum)
+        .find(|p| is_made(p) && p.sha256 == sum)
         .ok_or_else(|| Error::Import("this is not a language data package that this version of the app accepts".into()))?;
     let file = File::open(zip_path).map_err(io)?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::Import(format!("not a zip file: {e}")))?;
@@ -478,13 +483,20 @@ mod tests {
 
     /// Whoever fills in the pin of a word list must fill in all of it: its licence asks for the credit to be shown.
     #[test]
-    fn a_published_word_list_names_its_licence_and_source() {
-        for p in pinned().iter().filter(|p| is_published(p)) {
+    fn a_finished_word_list_names_its_licence_and_source() {
+        for p in pinned().iter().filter(|p| is_made(p)) {
             let Some(w) = &p.words else { continue };
-            assert!(p.url.starts_with("https://") && p.size > 0, "{}", p.id);
+            assert!((p.url.is_empty() || p.url.starts_with("https://")) && p.size > 0, "{}", p.id);
             assert!([&w.name, &w.license, &w.attribution].iter().all(|f| !f.is_empty()), "{}", p.id);
             assert!([&w.license_url, &w.source_url].iter().all(|f| f.starts_with("https://")), "{}", p.id);
         }
+    }
+
+    #[test]
+    fn a_package_without_an_address_is_not_offered_for_download() {
+        let pin = |url: &str, sha: &str| Pinned { sha256: sha.repeat(64), ..pin_for(b"", url.into()) };
+        assert!(is_published(&pin("https://example.com/x.zip", "a")));
+        assert!(!is_published(&pin("", "a")) && !is_published(&pin("https://example.com/x.zip", "0")));
     }
 
     #[test]

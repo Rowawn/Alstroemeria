@@ -124,7 +124,8 @@ pub fn setup_questions(state: State<AppState>, language: String, seed: u32, answ
     let check = std::cell::RefCell::new(WordCheck::new(&conn, &language).map_err(err)?);
     // If the dictionaries can't be asked, a word isn't safe to show as invented.
     let is_word = |w: &str| check.borrow_mut().has(w).map_or(true, |h| h != Has::No);
-    Ok(vocab::questions(&list, seed.into(), &answers, &shown, &is_word))
+    let fit = |w: &str| alst_dict::fit_to_ask(&conn, &language, w).unwrap_or(true);
+    Ok(vocab::questions(&list, seed.into(), &answers, &shown, &is_word, &fit))
 }
 
 #[tauri::command(async)]

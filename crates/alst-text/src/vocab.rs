@@ -15,6 +15,8 @@ const SHORTEST: usize = 6;
 const ENOUGH: usize = 12;
 /// Words on one page of the sweep.
 pub const PAGE: usize = 50;
+/// The largest share, by the estimate, of words taken as known unseen that the learner may not know.
+const DOUBT: f64 = 0.1;
 
 /// splitmix64.
 struct Rng(u64);
@@ -42,8 +44,8 @@ pub struct Question {
 /// One of two rounds of 20 words, from common to rare, invented ones among them (fewer, or none, where the list's words give no
 /// pattern to invent from). The first round goes over the whole list; the second, given the answers and words of the first, over
 /// the part of it where they leave the learner's knowledge in doubt. `is_word`: whether a dictionary has it, since an invented
-/// word must not exist.
-pub fn questions(list: &FrequencyList, seed: u64, first: &[Answer], shown: &[String], is_word: &dyn Fn(&str) -> bool) -> Vec<Question> {
+/// word must not exist. `fit`: whether a word of the list may be asked (no name, no curse word).
+pub fn questions(list: &FrequencyList, seed: u64, first: &[Answer], shown: &[String], is_word: &dyn Fn(&str) -> bool, fit: &dyn Fn(&str) -> bool) -> Vec<Question> {
     let mut rng = Rng(if first.is_empty() { seed } else { !seed });
     let n = list.words.len();
     let (from, to) = if first.is_empty() {
@@ -66,7 +68,7 @@ pub fn questions(list: &FrequencyList, seed: u64, first: &[Answer], shown: &[Str
         // Very short words say little.
         let pick = (0..20).filter(|_| a < b).map(|_| a + rng.below(b - a)).find(|&r| {
             let text = &list.words[r].text;
-            text.chars().count() > 2 && !shown.contains(text) && !out.iter().any(|q| q.rank == Some(r))
+            text.chars().count() > 2 && !shown.contains(text) && !out.iter().any(|q| q.rank == Some(r)) && fit(&list.words[r].key)
         });
         if let Some(r) = pick {
             out.push(Question { text: list.words[r].text.clone(), rank: Some(r) });
@@ -82,9 +84,11 @@ pub fn questions(list: &FrequencyList, seed: u64, first: &[Answer], shown: &[Str
 }
 
 /// Words that look like the list's but are in neither the list nor a dictionary. Built letter by letter from which letter
-/// follows which two in real words. One that begins like a real word is refused: it may be a form of it
-/// that the list lacks (cantábamos).
+/// follows which three (from a short list, two) in real words. Refused are those that begin like a real word, since they may be a form of it that the
+/// list lacks (cantábamos); those one letter or accent away from one, which a learner may take for it (embiarme); and those whose
+/// accents real words don't have so (sábieronos), which would give them away.
 fn invent(list: &FrequencyList, count: usize, shown: &[String], rng: &mut Rng, is_word: &dyn Fn(&str) -> bool) -> Vec<String> {
+    const END: char = '\0';
     let models: Vec<Vec<char>> = list
         .words
         .iter()
@@ -93,57 +97,95 @@ fn invent(list: &FrequencyList, count: usize, shown: &[String], rng: &mut Rng, i
         .map(|w| w.key.chars().collect::<Vec<_>>())
         .filter(|c: &Vec<char>| c.len() <= 11)
         .collect();
-    // Words of a script with an alphabet need some length to look like one; two characters are a word in Japanese or Korean.
+    // Words of a script with an alphabet need some length to look like one; two characters are a word in Japanese or Korean,
+    // and too few words share them: look at one.
     let long: Vec<&Vec<char>> = models.iter().filter(|c| c.len() >= SHORTEST).collect();
-    let (models, min) = if long.len() * 4 > models.len() { (long, SHORTEST) } else { (models.iter().filter(|c| c.len() >= 2).collect(), 2) };
-    let mut follow: HashMap<[char; 2], Vec<char>> = HashMap::new();
-    let mut starts: Vec<[char; 2]> = vec![];
-    const END: char = '\0';
+    let alphabet = long.len() * 4 > models.len();
+    // Three letters back make words that can be said, but from few words mostly real ones (estarían).
+    let back = if long.len() < 4000 { 2 } else { 3 };
+    let (models, min, back) = if alphabet { (long, SHORTEST, back) } else { (models.iter().filter(|c| c.len() >= 2).collect(), 2, 1) };
+    let mut follow: HashMap<&[char], Vec<char>> = HashMap::new();
+    let mut accents: HashMap<Vec<char>, usize> = HashMap::new();
     for w in &models {
-        if min == SHORTEST {
-            starts.push([w[0], w[1]]);
-        } else {
-            // Too few words share two characters: look at one.
-            starts.push([END, w[0]]);
+        for i in back..=w.len() {
+            follow.entry(&w[i - back..i]).or_default().push(w.get(i).copied().unwrap_or(END));
         }
-        for i in 1..=w.len() {
-            let back = if min == SHORTEST { i.checked_sub(2).map(|j| w[j]) } else { Some(END) };
-            if let Some(b) = back {
-                follow.entry([b, w[i - 1]]).or_default().push(w.get(i).copied().unwrap_or(END));
-            }
-        }
+        *accents.entry(accent_pattern(w)).or_default() += 1;
     }
-    if starts.is_empty() {
+    if models.is_empty() {
         return vec![];
     }
     let mut keys: Vec<&str> = list.words.iter().map(|w| w.key.as_str()).collect();
     keys.sort_unstable();
     let known = |start: &str| keys.get(keys.partition_point(|k| *k < start)).is_some_and(|k| k.starts_with(start));
+    let bare: Vec<Vec<char>> = if alphabet { list.words.iter().map(|w| w.key.chars().map(plain).collect()).collect() } else { vec![] };
     let mut out: Vec<String> = vec![];
-    for _ in 0..count * 1000 {
+    for _ in 0..count * 2000 {
         if out.len() == count {
             break;
         }
-        let mut w: Vec<char> = starts[rng.below(starts.len())].iter().copied().filter(|c| *c != END).collect();
+        let mut w: Vec<char> = models[rng.below(models.len())][..back].to_vec();
         let whole = loop {
-            let two = [if min == SHORTEST { w[w.len() - 2] } else { END }, w[w.len() - 1]];
-            match follow.get(&two).map(|f| f[rng.below(f.len())]) {
+            match follow.get(&w[w.len() - back..]).map(|f| f[rng.below(f.len())]) {
                 None | Some(END) => break true,
                 Some(_) if w.len() >= 10 => break false,
                 Some(c) => w.push(c),
             }
         };
-        if !whole || w.len() < min {
+        if !whole || w.len() < min || (alphabet && accents.get(&accent_pattern(&w)).is_none_or(|n| *n * 1000 < models.len())) {
             continue;
         }
         let word: String = w.iter().collect();
-        let stem: String = if min == SHORTEST { w[..(w.len() * 11).div_ceil(20).max(4)].iter().collect() } else { word.clone() };
-        let alike = |o: &String| o.chars().take(4).eq(word.chars().take(4)) && min == SHORTEST;
-        if !known(&stem) && keys.binary_search(&word.as_str()).is_err() && !out.iter().chain(shown).any(|o| *o == word || alike(o)) && !is_word(&word) {
+        let stem: String = if alphabet { w[..(w.len() * 11).div_ceil(20).max(4)].iter().collect() } else { word.clone() };
+        let alike = |o: &String| o.chars().take(4).eq(word.chars().take(4)) && alphabet;
+        if known(&stem) || keys.binary_search(&word.as_str()).is_ok() || out.iter().chain(shown).any(|o| *o == word || alike(o)) || is_word(&word) {
+            continue;
+        }
+        let letters: Vec<char> = w.iter().copied().map(plain).collect();
+        if !bare.iter().any(|b| one_letter_apart(&letters, b)) {
             out.push(word);
         }
     }
     out
+}
+
+/// A letter without its accent, for the accents of Latin script.
+fn plain(c: char) -> char {
+    match c {
+        'à'..='å' => 'a',
+        'è'..='ë' => 'e',
+        'ì'..='ï' => 'i',
+        'ò'..='ö' => 'o',
+        'ù'..='ü' => 'u',
+        _ => c,
+    }
+}
+
+/// Where a word has its accents, counted from its end: what follows the first one, as vowels, consonants and the last letter.
+/// Empty without accents.
+fn accent_pattern(word: &[char]) -> Vec<char> {
+    let Some(at) = word.iter().position(|c| plain(*c) != *c) else { return vec![] };
+    let class = |c: char| match plain(c) {
+        p if p != c => '\'',
+        'a' | 'e' | 'i' | 'o' | 'u' => 'V',
+        _ => 'C',
+    };
+    let mut pattern: Vec<char> = word[at..].iter().map(|c| class(*c)).collect();
+    if pattern.last() == Some(&'C') {
+        pattern.extend(word.last());
+    }
+    pattern
+}
+
+/// Whether two words are the same but for one letter: another one, one more or one less.
+fn one_letter_apart(a: &[char], b: &[char]) -> bool {
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let left = a.len().min(b.len()) - start;
+    let end = a.iter().rev().zip(b.iter().rev()).take(left).take_while(|(x, y)| x == y).count();
+    a.len().max(b.len()) - start - end <= 1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +281,16 @@ impl Belief {
         Self::sum(end, |r| 1.0 - self.chance(r)).round() as usize
     }
 
+    /// The longest run of pages from the most common word on of which the learner doesn't know more than a share.
+    fn safe_end(&self, share: f64) -> usize {
+        let mut unknown = 0.0;
+        let pages = (1..=self.n / PAGE).filter(|p| {
+            unknown += (1.0 - self.chance(p * PAGE - PAGE / 2)) * PAGE as f64;
+            unknown <= share * (p * PAGE) as f64
+        });
+        pages.last().unwrap_or(0) * PAGE
+    }
+
     /// Learners from the smallest vocabulary to the largest, with their weights.
     fn sizes(&self) -> Vec<(f64, f64)> {
         let mut v: Vec<(f64, f64)> = self.learners.iter().filter(|l| l.0 > 1e-5).map(|(w, m, s)| (Self::sum(self.n, |r| knows(r, *m, *s)), *w)).collect();
@@ -271,7 +323,7 @@ pub fn estimate(answers: &[Answer], n: usize) -> Option<Estimate> {
     let known = at(0.5);
     // The rarest word still likely known, but near the estimate: neither thousands of words to tap through nor a leap past them.
     let likely = (0..n).step_by((n / 500).max(1)).take_while(|r| belief.chance(*r) >= 0.85).last().unwrap_or(0) as f64;
-    let start = likely.clamp(0.4 * known, 0.8 * known) as usize / PAGE * PAGE;
+    let start = (likely.clamp(0.4 * known, 0.8 * known) as usize).min(belief.safe_end(DOUBT)) / PAGE * PAGE;
     let invented: Vec<&Answer> = answers.iter().filter(|a| a.rank.is_none()).collect();
     Some(Estimate {
         known: rounded(known).min(n),
@@ -379,9 +431,9 @@ mod tests {
     #[test]
     fn questions_go_from_common_to_rare_with_invented_words_between() {
         let list = frequency();
-        let q = questions(&list, 7, &[], &[], &|_| false);
-        assert_eq!(q, questions(&list, 7, &[], &[], &|_| false), "the same seed, the same words");
-        assert_ne!(q, questions(&list, 8, &[], &[], &|_| false));
+        let q = questions(&list, 7, &[], &[], &|_| false, &|_| true);
+        assert_eq!(q, questions(&list, 7, &[], &[], &|_| false, &|_| true), "the same seed, the same words");
+        assert_ne!(q, questions(&list, 8, &[], &[], &|_| false, &|_| true));
         let ranks: Vec<usize> = q.iter().filter_map(|q| q.rank).collect();
         assert_eq!((ranks.len(), q.len()), (REAL, REAL + INVENTED));
         assert!(ranks.is_sorted() && ranks[0] < 60 && *ranks.last().unwrap() > list.words.len() / 2, "{ranks:?}");
@@ -392,10 +444,10 @@ mod tests {
     #[test]
     fn the_second_round_looks_where_the_first_left_doubt() {
         let list = frequency();
-        let first = questions(&list, 3, &[], &[], &|_| false);
+        let first = questions(&list, 3, &[], &[], &|_| false, &|_| true);
         let shown: Vec<String> = first.iter().map(|q| q.text.clone()).collect();
         let answers: Vec<Answer> = first.iter().map(|q| Answer { rank: q.rank, yes: q.rank.is_some_and(|r| r < 400) }).collect();
-        let second = questions(&list, 3, &answers, &shown, &|_| false);
+        let second = questions(&list, 3, &answers, &shown, &|_| false, &|_| true);
         assert!(second.len() > 15 && second.iter().all(|q| !shown.contains(&q.text)));
         let ranks: Vec<usize> = second.iter().filter_map(|q| q.rank).collect();
         assert!(ranks.is_sorted());
@@ -414,7 +466,7 @@ mod tests {
         });
         let mut shown = vec![];
         for seed in 0..40 {
-            for q in questions(&list, seed, &[], &[], &|w| w.starts_with('b')).iter().filter(|q| q.rank.is_none()) {
+            for q in questions(&list, seed, &[], &[], &|w| w.starts_with('b'), &|_| true).iter().filter(|q| q.rank.is_none()) {
                 assert!(!all.contains(&q.text), "{} is real", q.text);
                 assert!(!q.text.starts_with('b'), "{} is in the dictionary", q.text);
                 assert!((SHORTEST..=10).contains(&q.text.chars().count()) && q.text.chars().all(char::is_alphabetic));
@@ -423,6 +475,50 @@ mod tests {
         }
         assert!(shown.len() > 150, "only {}", shown.len());
         println!("{:?}", &shown[..24]);
+    }
+
+    #[test]
+    fn invented_words_have_accents_like_real_ones_and_are_no_misspellings() {
+        let list = frequency();
+        let words: Vec<Vec<char>> = list.words.iter().map(|w| w.key.chars().map(plain).collect()).collect();
+        let mut found = 0;
+        for seed in 0..60 {
+            for q in questions(&list, seed, &[], &[], &|_| false, &|_| true).iter().filter(|q| q.rank.is_none()) {
+                let letters: Vec<char> = q.text.chars().collect();
+                assert!(letters.iter().filter(|c| plain(**c) != **c).count() <= 1, "{}: two accents", q.text);
+                let letters: Vec<char> = letters.into_iter().map(plain).collect();
+                assert!(!words.iter().any(|w| one_letter_apart(w, &letters)), "{} is nearly a word", q.text);
+                found += 1;
+            }
+        }
+        assert!(found > 200, "only {found}");
+        let pattern = |w: &str| accent_pattern(&w.chars().collect::<Vec<_>>()).into_iter().collect::<String>();
+        assert_eq!(["casa", "árbol", "hablará", "únicos"].map(pattern), ["", "'CCVCl", "'", "'CVCVCs"]);
+        let apart = |a: &str, b: &str| one_letter_apart(&a.chars().collect::<Vec<_>>(), &b.chars().collect::<Vec<_>>());
+        assert!(apart("embiarme", "enbiarme") && apart("llamo", "llamos") && apart("casa", "casa") && apart("gato", "rato"));
+        assert!(!apart("llamo", "llamado") && !apart("cola", "loca") && !apart("explatado", "exaltado"));
+    }
+
+    #[test]
+    fn unfit_words_are_not_asked() {
+        let list = frequency();
+        for seed in 0..20 {
+            let q = questions(&list, seed, &[], &[], &|_| false, &|w| !w.contains('b'));
+            let ranks = q.iter().filter(|q| q.rank.is_some());
+            assert!(ranks.clone().count() >= REAL - 1 && ranks.clone().all(|q| !q.text.contains('b')), "{q:?}");
+        }
+    }
+
+    #[test]
+    fn few_of_the_words_taken_as_known_are_in_doubt() {
+        // Someone whose knowledge thins out slowly: half of the words around rank 1000, a few of the rare ones.
+        for (middle, seed) in [(300.0, 1), (1000.0, 2), (1000.0, 3), (5000.0, 4)] {
+            let mut rng = Rng(seed);
+            let answers: Vec<Answer> = (0..40).map(|i| (20.0 * 1.2f64.powi(i)) as usize).map(|r| Answer { rank: Some(r), yes: rng.next() < knows(r, middle, 1.0) }).chain((0..12).map(|_| Answer { rank: None, yes: false })).collect();
+            let e = estimate(&answers, 40_000).unwrap();
+            let doubtful = Belief::new(&answers, 40_000).unknown_before(e.start);
+            assert!(doubtful as f64 <= DOUBT * e.start as f64 + 5.0, "{middle}: {doubtful} of {}", e.start);
+        }
     }
 
     #[test]
@@ -435,7 +531,7 @@ mod tests {
                 list.words.push(Listed { text: w.clone(), key: w, word_count: 1 });
             }
         }
-        let q = questions(&list, 1, &[], &[], &|_| false);
+        let q = questions(&list, 1, &[], &[], &|_| false, &|_| true);
         let made: Vec<&Question> = q.iter().filter(|q| q.rank.is_none()).collect();
         assert!(!made.is_empty());
         assert!(made.iter().all(|m| list.words.iter().all(|w| w.key != m.text)));
@@ -448,7 +544,7 @@ mod tests {
         let known: Vec<bool> = (0..n).map(|r| rng.next() < knows(r, middle, 1.0 / width)).collect();
         let mut answers: Vec<Answer> = vec![];
         for _ in 0..2 {
-            let mut q: Vec<Option<usize>> = questions(&list, seed, &answers, &[], &|_| false).into_iter().filter_map(|q| q.rank).map(Some).collect();
+            let mut q: Vec<Option<usize>> = questions(&list, seed, &answers, &[], &|_| false, &|_| true).into_iter().filter_map(|q| q.rank).map(Some).collect();
             q.extend([None; INVENTED]);
             answers.extend(q.into_iter().map(|rank| Answer {
                 rank,

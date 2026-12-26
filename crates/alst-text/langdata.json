@@ -17,8 +17,15 @@
     "id": "es-words",
     "version": "1",
     "url": "",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "size": 0,
-    "words": { "language": "es", "name": "", "license": "", "licenseUrl": "", "attribution": "", "sourceUrl": "" }
+    "sha256": "106a34a87e66ac9ed14ef043f834aa341239f6cfc15f3199d0e33aa4c74845bd",
+    "size": 224149,
+    "words": {
+      "language": "es",
+      "name": "Spanish words in film subtitles (2018)",
+      "license": "CC BY-SA 4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "attribution": "Hermit Dave, FrequencyWords, from the OpenSubtitles2018 corpus; most names, foreign words and misspellings left out.",
+      "sourceUrl": "https://github.com/hermitdave/FrequencyWords"
+    }
   }
 ]

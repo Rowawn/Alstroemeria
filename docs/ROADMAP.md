@@ -673,8 +673,8 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
    active language; one Transcription screen that includes Whisper; deleting and renaming library items; reading position saved and
    synced; sync failures that retry or say what to do.
 4. **Setup:** the quick check and the sweep over a word frequency list, with preview and undo; paste or import a word list.
-   Built (SPEC §3.4), except the frequency list itself: the `es-words` package in `crates/alst-text/langdata.json` is a placeholder until
-   its licence is settled (§17.3). Until then the check works with a list file the user picks.
+   Built (SPEC §3.4). The Spanish list is made (`scripts/build-word-list.py`, CC BY-SA 4.0, §17.3) but not published: its entry in
+   `crates/alst-text/langdata.json` has no url. Until then the check works with a list file the user picks.
 5. **Podcast timing:** "This line starts now" shifts that cue and every later one.
 
 **State (2026-12-25).** All five stages are built on the branch `m12-daily-driver`; none is released yet, so nothing of "Done when" has started.
@@ -682,7 +682,7 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
 - Stage 1: everything in the list. Stage 2 (SPEC §7, §8.4, §11): everything in the list; form descriptions for Spanish only.
 - Stage 3 (§3.1–§3.3, §4.5, §4.6, §8.5, §9.8): the new frame, Home with a plan for the day, Library, the word window, rename, delete, reading
   position, sync that tries again.
-- Stage 4 (§3.4): everything but a published frequency list. Its licence is open; the check works with a file the user picks.
+- Stage 4 (§3.4): everything but publishing the Spanish frequency list. Tried with that list in a development build.
 - Stage 5 (§8.6): "Fix timing" in the reader, with undo, synced.
 - Checked in the packaged macOS app with the system's own web view, on a copy of a real database: the upgrade (nothing lost, a second start changes
   nothing), start, Home, Library, opening parts and words, Review, saving, importing two large dictionaries while using the app, dark mode.
@@ -697,7 +697,7 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
   cards, Practice, Fix timing and the player, sound stopping when the app goes away. The last fixes (dialogs above the keyboard; Back on Home puts the app aside) are in the build but were not tried by hand.
 - **Not verified:** anything on Windows; an Apple silicon build, and light mode in macOS's web view; sync between two real devices over Wi-Fi; real
   sound, video, microphone and speech; screen readers; Japanese and Korean on most new screens.
-- **Left:** those checks and M11 step 8 on devices; the frequency list; the release for macOS, Android and Windows; then the seven days of use.
+- **Left:** those checks and M11 step 8 on devices; publishing the frequency list; the release for macOS, Android and Windows; then the seven days of use.
 
 Rules for this milestone:
 - Colours, spacing and shared controls live in one place, apart from what screens do: the user plans a deeper UX overhaul later.
@@ -705,6 +705,6 @@ Rules for this milestone:
 - The first M12 release replaces the unpublished 0.2.0 draft and carries M11. M11 step 8 (device checks) is still owed and does not
   block stage 1.
 - The two large Wiktionary dictionaries may sync to the phone: measured there, see above.
-- Confirm the licence of the frequency list (FrequencyWords is the candidate) before shipping it.
+- The frequency list is CC BY-SA 4.0: whoever changes it says what changed in its `LICENSE.txt` and keeps the licence.
 
 Out of scope: automatic transcript realignment, customisable shortcuts, a deeper UX overhaul, new languages, Bibles, iOS.

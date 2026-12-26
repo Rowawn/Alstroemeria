@@ -660,6 +660,47 @@ impl<'a> WordCheck<'a> {
     }
 }
 
+/// Whether a word is fit for a question about vocabulary (SPEC §3.4): no name in any enabled dictionary of the language, however
+/// rare its other senses (*juan* is also slang for a policeman), and neither a vulgar word nor a form of one. A word counts as
+/// vulgar if that is what a dictionary's first entry for it says, of the word or of its first two senses: common words have
+/// vulgar senses too, further down.
+pub fn fit_to_ask(conn: &Connection, language: &str, word: &str) -> Result<bool> {
+    fn vulgar(labels: &str) -> bool {
+        labels.split(|c: char| !c.is_alphabetic()).any(|l| l == "vulg" || l == "vulgar")
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT e.dict_id, e.term = e.term_lc, e.tags, e.data FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
+         WHERE e.term_lc = ?1 AND d.language = ?2 AND d.enabled = 1 AND d.building = 0 ORDER BY e.dict_id, e.score DESC, e.id",
+    )?;
+    // (no name, not vulgar, the dictionary forms it is a form of)
+    let mut look = |word: &str| -> Result<(bool, bool, Vec<String>)> {
+        let mut found = (true, true, vec![]);
+        let mut seen = None;
+        let mut rows = stmt.query([word, language])?;
+        while let Some(r) = rows.next()? {
+            let dict: i64 = r.get(0)?;
+            if !r.get::<_, bool>(1)? {
+                found.0 = false;
+            } else if seen.replace(dict) != Some(dict) {
+                let data = entry::Data::from_text(&r.get::<_, String>(3)?);
+                found.1 &= !vulgar(&r.get::<_, String>(2)?) && !data.sense_labels.iter().take(2).any(|l| vulgar(l));
+                found.2.extend(data.form_of.into_iter().map(|f| f.term));
+            }
+        }
+        Ok(found)
+    };
+    let (no_name, decent, forms) = look(word)?;
+    if !(no_name && decent) {
+        return Ok(false);
+    }
+    for f in forms {
+        if !look(&f)?.1 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 struct Found {
     result: LookupResult,
     rules: String,
@@ -1538,6 +1579,33 @@ mod tests {
         assert_eq!((has("es", "casa"), has("es", "maría"), has("es", "zzz"), has("ja", "casa")), (Has::Word, Has::Name, Has::No, Has::No));
         set_enabled(&conn, id, false).unwrap();
         assert_eq!(WordCheck::new(&conn, "es").unwrap().has("maría").unwrap(), Has::No);
+    }
+
+    #[test]
+    fn names_and_vulgar_words_are_not_asked() {
+        let mut conn = alst_core::db::open_in_memory().unwrap();
+        let id = import(&mut conn, &es_en(), "es", 1).unwrap().id;
+        for (term, tags, data) in [
+            ("Juan", "name masc", ""),
+            ("juan", "n masc col", ""),
+            ("culo", "n masc vulg", ""),
+            ("coño", "n masc", r#"{"l":["anatomy, vulgar"]}"#),
+            ("madre", "n fem", ""),
+            ("madre", "adj vulg", ""),
+            ("comer", "v", r#"{"l":["","","Spain, vulgar"]}"#),
+            ("follar", "v vulg", ""),
+            ("follando", "non-lemma", "follar\tgerund"),
+            ("comiendo", "non-lemma", "comer\tgerund"),
+        ] {
+            conn.execute("INSERT INTO local_dict_entries (dict_id, term, term_lc, tags, glossary, data) VALUES (?1, ?2, lower(?2), ?3, '[]', ?4)", params![id, term, tags, data]).unwrap();
+        }
+        let fit = |w: &str| fit_to_ask(&conn, "es", w).unwrap();
+        for w in ["juan", "culo", "coño", "follar", "follando"] {
+            assert!(!fit(w), "{w}");
+        }
+        for w in ["madre", "comer", "comiendo", "in no dictionary"] {
+            assert!(fit(w), "{w}");
+        }
     }
 
     #[test]

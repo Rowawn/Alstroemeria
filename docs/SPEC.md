@@ -181,12 +181,16 @@ nothing. Commands: `src-tauri/src/setup.rs`. Logic: `alst_text::{vocab, wordlist
 - **Where it comes from:** the learner's own file (`<data>/wordlists/<language>.txt`, on this device only) if there is one, else a language
   data package (§17.3). With neither, the window says so, and offers a file or pasting words.
 - **Quick check** (`vocab`): two rounds of 14 real and 6 invented words. The first goes evenly over the logarithm of the rank; the second over
-  the part where the first leaves doubt. Seeded, so a seed always gives the same words. Invented words come from which letter follows
-  which two in the list's words; one is refused if the list or a dictionary has it, or if a list word begins the same way (it may be a
-  form the list lacks). Yes by →, Y or button, no by ←, N or button; Backspace goes back; stopping is possible after 12 real words.
+  the part where the first leaves doubt. Seeded, so a seed always gives the same words. Not asked are words a dictionary also has
+  with a capital (names), and those a dictionary's first entry calls vulgar, with their forms (`alst_dict::fit_to_ask`); they stay
+  in the list and the sweep. Without a dictionary, any word of the list may be asked. Invented words come from which letter follows
+  which three in the list's words (two, if the list is short); one is refused if the list or a dictionary has it, if a list word begins
+  the same way (it may be a form the list lacks), if a list word is one letter or accent away, or if its accents are where real words
+  have none. Yes by →, Y or button, no by ←, N or button; Backspace goes back; stopping is possible after 12 real words.
 - **Estimate:** Bayesian, over learners who know the word at rank r with the chance `1 / (1 + (r / middle)^(1 / width))` and say yes to
   an unknown word, real or invented, with the same chance `guess`. Shown as "about" with its 80% range, to two digits.
-- **Sweep:** pages of 50 New words in order of rank, from the last rank likely known (85%), but between 40% and 80% of the estimate. The learner
+- **Sweep:** pages of 50 New words in order of rank, from the last rank likely known (85%), but between 40% and 80% of the estimate, and never so far that more
+  than a tenth of the words before it are in doubt. The learner
   taps the ones they don't know, goes on, or back to easier words. Every New word before the end of the last page shown is
   marked, except those tapped and those answered with no.
 - **Own list** (`wordlist::read_words`): one word or short phrase per line, or a table (tab, semicolon, comma) with a word column by its
@@ -1870,8 +1874,9 @@ Ids: `ja-ipadic`, `ko-kodic`.
   `unk.bin`); subfolders are refused. The pin's sha256 is of the zip, which is also its media-store id.
 - **Word lists** (§3.4) are packages of the same kind, one per language (`es-words`): the zip holds `words.txt` (`word count` lines),
   `LICENSE.txt` and `langdata.json` (`engine: "words"`, `files: ["words.txt"]`). The pin has `words: {language, name, license,
-  licenseUrl, attribution, sourceUrl}`, all of it shown with the list; a test refuses a published pin with any of it empty. **Not
-  published yet:** `es-words` in `crates/alst-text/langdata.json` is a placeholder (sha256 of zeros, no url), so the app offers no download.
+  licenseUrl, attribution, sourceUrl}`, all of it shown with the list; a test refuses the pin of a finished package with any of it empty.
+  `es-words` is FrequencyWords' Spanish list of 2018 (film subtitles, CC BY-SA 4.0), cleaned with the Spanish Wiktionary dictionaries by
+  `scripts/build-word-list.py`, under the same licence. **Not published yet:** its pin has no url, so the app offers no download.
 - **Errors:** a language whose data is missing still loads; tokenizing returns `Error::LangData(id)`, and the shell
   fails reader and import commands with the string `langdata:<id>`, which the UI turns into the download card.
   Nothing is tokenized or cached without the data.
