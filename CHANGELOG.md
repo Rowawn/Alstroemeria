@@ -98,6 +98,8 @@ their own versions.
 - A review no longer lowers a word you had marked higher than its card, and marking one form of a word as known no longer stops
   the review of its other forms.
 - "Casa" and "casa" no longer make two parents.
+- Home, Review and the number of waiting cards no longer take seconds with many words and cards, up to half a minute when thousands of words had no
+  meaning. The app is also much faster after a sync and when adding all learning words to review.
 - Clicking a word no longer pauses for about half a second with large dictionaries installed, and never freezes the window.
 - No more white flash when opening Review, Practice or Whisper, or flipping a card, in dark mode.
 

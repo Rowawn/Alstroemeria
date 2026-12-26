@@ -293,8 +293,8 @@ export interface Alst {
     deckConfig(p: { deckId: string }): Promise<Record<string, unknown>>;
     /** Rebuild the example sentences of this language's concept cards if the library changed. */
     refreshPool(p: { language: string }): Promise<{ rows: number | null; upToDate: boolean }>;
-    /** Words in review without a meaning. Their cards are in no queue or due count until they have one (SPEC §11.5). `suggestion` is a meaning to offer, not one that is used. */
-    heldBack(): Promise<{ cardId: string; cards: number; language: string | null; word: string; forms: string[]; suggestion: string | null }[]>;
+    /** Words in review without a meaning. Their cards are in no queue or due count until they have one (SPEC §11.5). `suggestion` is a meaning to offer, not one that is used. Give `language` for its words and those without one; `details`: fill `forms` and `suggestion` only for the first so many. */
+    heldBack(p?: { language?: string; details?: number }): Promise<{ cardId: string; cards: number; language: string | null; word: string; forms: string[]; suggestion: string | null }[]>;
     // srs:write
     /** Give a word from `heldBack` its meaning. A meaning it has by now is kept. */
     setMeaning(p: { cardId: string; meaning: string }): Promise<void>;

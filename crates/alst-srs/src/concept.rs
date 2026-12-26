@@ -120,8 +120,8 @@ pub fn concept_key(lemma: Option<&str>, text_lc: &str) -> String {
 /// Cards (ids) that exist for a term's concept, live and not tombstoned.
 pub fn cards_of_concept(store: &Store, concept_id: &str) -> Result<Vec<String>> {
     let mut stmt = store.read_conn().prepare(
-        "SELECT c.id FROM cards c LEFT JOIN notes n ON n.id = c.note_id
-         WHERE c.deleted = 0 AND (c.concept_id = ?1 OR (n.concept_id = ?1 AND n.deleted = 0)) ORDER BY c.created_at, c.id",
+        "SELECT c.id FROM cards c WHERE c.deleted = 0 AND (c.concept_id = ?1 OR c.note_id IN (SELECT n.id FROM notes n WHERE n.concept_id = ?1 AND n.deleted = 0))
+         ORDER BY c.created_at, c.id",
     )?;
     Ok(stmt.query_map([concept_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?)
 }
@@ -271,7 +271,7 @@ pub struct HeldWord {
     /// The key of the word, and the word as the card would show it.
     pub key: String,
     pub word: String,
-    /// The forms of it that the user marked.
+    /// The forms of it that the user marked; empty until `add_forms`.
     pub forms: Vec<String>,
     pub concept_id: Option<String>,
 }
@@ -287,7 +287,7 @@ pub fn held_words(conn: &Connection) -> Result<Vec<HeldWord>> {
          LEFT JOIN terms m ON m.language = k.language AND m.text_lc = k.key AND m.deleted = 0
          WHERE c.deleted = 0 AND c.suspended = 0
            AND CASE WHEN c.note_id IS NULL
-                 THEN c.concept_id NOT IN (SELECT t.concept_id FROM terms t WHERE t.concept_id IS NOT NULL AND {HAS_MEANING})
+                 THEN c.concept_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM terms t WHERE t.concept_id = c.concept_id AND {HAS_MEANING})
                    AND NOT EXISTS (SELECT 1 FROM terms t WHERE t.language = k.language AND t.text_lc = k.key AND {HAS_MEANING})
                  ELSE n.deleted = 0 AND y.builtin IN ('vocab', 'sentence') AND {} = '' AND (y.builtin = 'vocab' OR {} = '') END
          ORDER BY c.created_at, c.ord, c.id",
@@ -306,11 +306,16 @@ pub fn held_words(conn: &Connection) -> Result<Vec<HeldWord>> {
         at.insert(group, out.len());
         out.push(HeldWord { cards: vec![id.clone()], card_id: id, language: r.get(2)?, key: r.get(3)?, word: r.get(4)?, forms: vec![], concept_id: r.get(5)? });
     }
+    Ok(out)
+}
+
+/// Fill in the forms of these words, where they are shown.
+pub fn add_forms(conn: &Connection, words: &mut [HeldWord]) -> Result<()> {
     let mut forms = conn.prepare("SELECT text FROM terms WHERE concept_id = ?1 AND deleted = 0 AND status != 0 AND text_lc != ?2 ORDER BY created_at, id")?;
-    for w in &mut out {
+    for w in words {
         w.forms = forms.query_map(params![w.concept_id, w.key], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Give a held-back word the meaning the user chose; its cards can then be reviewed.
@@ -340,8 +345,8 @@ pub fn set_meaning(store: &mut Store, card_id: &str, meaning: &str) -> Result<()
 pub fn learning_terms_without_cards(store: &Store, language: &str) -> Result<Vec<String>> {
     let mut stmt = store.read_conn().prepare(
         "SELECT t.id FROM terms t WHERE t.language = ?1 AND t.deleted = 0 AND t.status BETWEEN 1 AND 5
-           AND NOT EXISTS (SELECT 1 FROM cards c LEFT JOIN notes n ON n.id = c.note_id
-                           WHERE c.deleted = 0 AND t.concept_id IS NOT NULL AND (c.concept_id = t.concept_id OR n.concept_id = t.concept_id))
+           AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.concept_id = t.concept_id AND c.deleted = 0)
+           AND NOT EXISTS (SELECT 1 FROM notes n JOIN cards c ON c.note_id = n.id WHERE n.concept_id = t.concept_id AND c.deleted = 0)
          ORDER BY t.created_at, t.id",
     )?;
     Ok(stmt.query_map([language], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?)
@@ -441,8 +446,7 @@ fn concept_of_card(store: &Store, card_id: &str) -> Result<Option<String>> {
 /// The highest stability among a card's concept's cards, as a status (0: not reviewed yet).
 fn card_level(store: &Store, cid: &str) -> Result<i64> {
     let stab: Option<f64> = store.read_conn().query_row(
-        "SELECT MAX(c.stability) FROM cards c LEFT JOIN notes n ON n.id = c.note_id
-         WHERE c.deleted = 0 AND (c.concept_id = ?1 OR n.concept_id = ?1)",
+        "SELECT MAX(c.stability) FROM cards c WHERE c.deleted = 0 AND (c.concept_id = ?1 OR c.note_id IN (SELECT n.id FROM notes n WHERE n.concept_id = ?1))",
         [cid],
         |r| r.get(0),
     )?;

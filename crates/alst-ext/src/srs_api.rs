@@ -311,7 +311,17 @@ pub fn call(store: &mut Store, languages: &[LanguageDef], env: Option<&SrsEnv>, 
         "heldBack" => {
             need(m, Need::SrsRead, "srs:read")?;
             let mut out = vec![];
-            for w in concept::held_words(store.read_conn()).map_err(core)? {
+            let lang = p.get("language").and_then(Value::as_str);
+            let mut held = concept::held_words(store.read_conn()).map_err(core)?;
+            held.retain(|w| lang.is_none() || w.language.is_none() || w.language.as_deref() == lang);
+            // Looking up forms and dictionaries for thousands of words takes a while: a screen can ask for those it shows.
+            let details = p.get("details").and_then(Value::as_u64).map_or(held.len(), |n| held.len().min(n as usize));
+            concept::add_forms(store.read_conn(), &mut held[..details]).map_err(core)?;
+            for (i, w) in held.into_iter().enumerate() {
+                if i >= details {
+                    out.push(json!({"cardId": w.card_id, "cards": w.cards.len(), "language": w.language, "word": plain(&w.word), "forms": [], "suggestion": null}));
+                    continue;
+                }
                 // A plain card keeps its own copy of the meaning: the word may have one by now.
                 let own = w.concept_id.as_ref().map(|c| concept::word_content(store, c)).transpose().map_err(core)?.and_then(|c| c.meaning);
                 let suggestion = own.or_else(|| w.language.as_ref().and_then(|l| words.first_sense(store, l, &w.key)));

@@ -86,7 +86,7 @@ const HELD_SHOWN = 10;
 
 /** The words held back because their card would have no answer, each with a field to give it one. */
 async function heldBack() {
-  const words = (await srs.heldBack()).filter((w) => !state.language || !w.language || w.language === state.language);
+  const words = await srs.heldBack({ language: state.language || undefined, details: state.allHeld ? undefined : HELD_SHOWN });
   if (!words.length) return null;
   const drafts = (state.drafts ??= {}); // what is typed survives a redraw
   const shown = state.allHeld ? words : words.slice(0, HELD_SHOWN);
@@ -141,7 +141,7 @@ async function nextCard() {
   if (!q.length) {
     s.card = null;
     s.done = true;
-    s.held = (await srs.heldBack().catch(() => [])).length;
+    s.held = (await srs.heldBack({ details: 0 }).catch(() => [])).length;
   } else {
     s.card = await call(srs.card({ cardId: q[0].cardId, tz }));
     s.done = false;

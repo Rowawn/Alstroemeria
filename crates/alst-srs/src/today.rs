@@ -80,13 +80,14 @@ pub struct Overview {
 pub fn overview(store: &Store, language: &str, now: i64, tz_offset_min: i64) -> Result<Overview> {
     let conn = store.read_conn();
     let clock = Clock { tz_offset_min, day_starts_hour: day_starts_hour(conn, language)? };
+    let held = crate::concept::held_words(conn)?;
     let mut out = Overview {
         day: clock.day_index(now),
         works: works(store, language)?,
         words_per_minute: reading_pace(conn, language)?,
         seconds_per_card: review_pace(conn, language)?,
-        due: crate::sched::due_count(conn, language, now, tz_offset_min)?,
-        held: crate::concept::held_words(conn)?.iter().filter(|w| w.language.as_deref().is_none_or(|l| l == language)).count(),
+        due: crate::sched::due_without(conn, language, now, tz_offset_min, &held)?,
+        held: held.iter().filter(|w| w.language.as_deref().is_none_or(|l| l == language)).count(),
         ..Default::default()
     };
     activity(conn, language, &clock, &mut out)?;

@@ -17,6 +17,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (9, include_str!("../migrations/0009_dict_order.sql")),
     (10, include_str!("../migrations/0010_dict_senses.sql")),
     (11, include_str!("../migrations/0011_reading_positions.sql")),
+    (12, include_str!("../migrations/0012_word_indexes.sql")),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

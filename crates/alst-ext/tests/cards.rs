@@ -87,6 +87,9 @@ fn add_to_review_uses_the_dictionary_form_and_its_first_sense() {
     alst_srs::link::parents_changed(&mut a.store, &casas, &DictWords::new(&a.languages)).unwrap();
     let held = a.srs("heldBack", json!({}));
     assert_eq!((&held[0]["word"], &held[0]["forms"], &held[0]["suggestion"]), (&json!("casa"), &json!(["casas"]), &json!("house")));
+    let brief = a.srs("heldBack", json!({"language": "es", "details": 0}));
+    assert_eq!((&brief[0]["word"], &brief[0]["forms"], &brief[0]["suggestion"]), (&json!("casa"), &json!([]), &Value::Null));
+    assert_eq!(a.srs("heldBack", json!({"language": "ja"})), json!([]));
     assert_eq!(a.due(), 2);
     a.srs("setMeaning", json!({"cardId": held[0]["cardId"], "meaning": "home"}));
     assert_eq!((a.srs("heldBack", json!({})), a.due()), (json!([]), 3));

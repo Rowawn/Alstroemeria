@@ -1420,7 +1420,12 @@ local_example_pool  concept_id, part_id, start, end, score, last_shown   (local 
 - **Held back (M12).** A card with nothing to show as its answer is in no queue and no due count: a concept card when neither the word
   itself nor any form that shares the card has a translation (the same rule that picks what the answer shows), or one of the app's own notes without a meaning (imported notes never). The Review screen
   lists these words above the decks with a field for the meaning and, if there is one, the dictionary's sense as a suggestion to accept.
-  Whether a card is held back is worked out when the queue is built, not stored, so any way of adding a meaning releases it.
+  Whether a card is held back is worked out when the queue is built, not stored, so any way of adding a meaning releases it. Forms and suggestions
+  are looked up only for the words that are shown (`heldBack({language?, details?})`: for the first `details`, all if left out).
+- **Cost (M12).** The due count is asked after every change of a status, so nothing here may read all words once per card. Migration `0012_word_indexes.sql`
+  has the indexes for a word's concept and lemma and a note's concept; `crates/alst-srs/tests/large.rs` counts SQLite's steps for what the app does
+  often. The database never runs `ANALYZE`: write queries so that the right index is the only sensible one (two lookups joined by `UNION ALL`,
+  say, not `OR` over a word and its lemma).
 - **Sentence mining:** the "Mine sentence" term action captures the word and its whole sentence (with
   the cue's audio clip reference when the part is timed) into an editable dialog (target word,
   sentence, meaning, optional sentence translation, tags, deck). Saving creates a note of the built-in

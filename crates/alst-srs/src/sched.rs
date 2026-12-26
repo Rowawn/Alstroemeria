@@ -1,5 +1,6 @@
 //! Day boundary, deck configs, scheduling policies and the due queue with daily limits (SPEC §11.3).
 
+use crate::concept::{HeldWord, held_words};
 use crate::fsrs::{self, CardState, Config, DAY_MS, MINUTE_MS, Queue, Rating};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -214,16 +215,25 @@ fn done_today(conn: &Connection, since: i64) -> Result<Done> {
 
 /// How many cards are offered right now in a language's decks; decks without a language count for every language.
 pub fn due_count(conn: &Connection, language: &str, now: i64, tz_offset_min: i64) -> Result<usize> {
+    due_without(conn, language, now, tz_offset_min, &held_words(conn)?)
+}
+
+/// `due_count` for one who has the held-back words already.
+pub fn due_without(conn: &Connection, language: &str, now: i64, tz_offset_min: i64, held: &[HeldWord]) -> Result<usize> {
     let mut stmt = conn.prepare("SELECT id FROM decks WHERE deleted = 0 AND (language IS NULL OR language = ?1)")?;
     let decks: HashSet<String> = stmt.query_map([language], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
-    Ok(plan(conn, now, tz_offset_min)?.items.iter().filter(|i| decks.contains(&i.deck_id)).count())
+    Ok(plan_without(conn, now, tz_offset_min, held)?.items.iter().filter(|i| decks.contains(&i.deck_id)).count())
 }
 
 /// Build today's queue for the whole collection and the per-deck counts, with daily limits per deck tree and
 /// sibling burying (SPEC §11.3), without cards that have no meaning to show (§11.5). `tz_offset_min` is the local offset east of UTC.
 pub fn plan(conn: &Connection, now: i64, tz_offset_min: i64) -> Result<Plan> {
+    plan_without(conn, now, tz_offset_min, &held_words(conn)?)
+}
+
+fn plan_without(conn: &Connection, now: i64, tz_offset_min: i64, held: &[HeldWord]) -> Result<Plan> {
     let decks = decks(conn)?;
-    let held: HashSet<String> = crate::concept::held_words(conn)?.into_iter().flat_map(|w| w.cards).collect();
+    let held: HashSet<&str> = held.iter().flat_map(|w| &w.cards).map(String::as_str).collect();
     let cfgs: HashMap<String, DeckCfg> = decks
         .iter()
         .map(|d| Ok((d.id.clone(), load_config(conn, d.config_id.as_deref())?)))
@@ -274,7 +284,7 @@ pub fn plan(conn: &Connection, now: i64, tz_offset_min: i64) -> Result<Plan> {
         for (id, group, queue, due) in rows {
             let q = Queue::parse(&queue);
             let hidden = cfg.bury_siblings && !done.answered.contains(&id) && done.groups.contains(&group);
-            if hidden || held.contains(&id) {
+            if hidden || held.contains(id.as_str()) {
                 continue;
             }
             match q {

@@ -198,7 +198,8 @@ fn plain_cards_follow_too() {
     review(&mut s, &card, Rating::Good, 0);
     assert_eq!(held_words(s.read_conn()).unwrap()[0].word, "hablaron");
     parent(&mut s, &a, &["hablar"], &NoDictionary);
-    let held = held_words(s.read_conn()).unwrap();
+    let mut held = held_words(s.read_conn()).unwrap();
+    concept::add_forms(s.read_conn(), &mut held).unwrap();
     assert_eq!((held.len(), held[0].word.as_str(), held[0].forms.clone()), (1, "hablar", vec!["hablaron".to_string()]));
     assert_eq!(replay::card_state(&s, &held[0].card_id).unwrap().unwrap().reps, 1);
     concept::set_meaning(&mut s, &held[0].card_id, "speak").unwrap();

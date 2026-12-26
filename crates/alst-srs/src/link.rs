@@ -120,8 +120,9 @@ pub fn concept_for_term(store: &mut Store, term_id: &str, words: &dyn Words) -> 
 
 fn join(store: &mut Store, term: &Term, key: &str) -> Result<String> {
     let cid = store.ensure_concept(&term.language, "lexeme", key)?;
-    let sql = "SELECT id FROM terms t WHERE language = ?1 AND deleted = 0 AND concept_id IS NULL AND (text_lc = ?2 OR lower(lemma) = ?2)
-               AND NOT EXISTS (SELECT 1 FROM term_parents p WHERE p.term_id = t.id AND p.deleted = 0)";
+    let sql = "SELECT id FROM terms t WHERE id IN (SELECT id FROM terms WHERE language = ?1 AND text_lc = ?2
+                                                 UNION ALL SELECT id FROM terms WHERE language = ?1 AND lower(lemma) = ?2)
+               AND deleted = 0 AND concept_id IS NULL AND NOT EXISTS (SELECT 1 FROM term_parents p WHERE p.term_id = t.id AND p.deleted = 0)";
     let mut terms = ids(store, sql, params![term.language, key])?;
     terms.push(term.id.clone());
     for t in &terms {
@@ -208,9 +209,8 @@ pub fn follow_parents(store: &mut Store) -> Result<usize> {
 fn revive_lost(store: &mut Store) -> Result<usize> {
     // Moving a card deletes it at once; a deletion long after a move was the user's.
     let sql = "SELECT json_extract(e.payload, '$.from') AS card, e.subject_id, c.deleted,
-                 EXISTS (SELECT 1 FROM _changes h JOIN events m ON m.type = 'review.merge' AND json_extract(m.payload, '$.from') = h.row_id
-                         WHERE h.tbl = 'cards' AND h.col = 'deleted' AND h.row_id = c.id AND m.site_id = h.site_id
-                           AND h.hlc > m.hlc AND (h.hlc >> 16) - (m.hlc >> 16) < 10000)
+                 EXISTS (SELECT 1 FROM _changes h WHERE h.tbl = 'cards' AND h.col = 'deleted' AND h.row_id = c.id AND h.site_id = e.site_id
+                           AND h.hlc > e.hlc AND (h.hlc >> 16) - (e.hlc >> 16) < 10000)
                FROM events e JOIN cards c ON c.id = card WHERE e.type = 'review.merge' ORDER BY card";
     let mut into: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut moved: BTreeSet<String> = BTreeSet::new();
@@ -283,7 +283,8 @@ fn gather_strays(store: &mut Store) -> Result<usize> {
 /// Where the word a concept is named after belongs now, if that is another concept and no word is learned with this one.
 fn moved_to(store: &Store, cid: &str) -> Result<Option<String>> {
     // The word itself decides, or else one it is the lemma of (a learned one first).
-    let sql = "SELECT t.concept_id FROM concepts k JOIN terms t ON t.language = k.language AND (t.text_lc = k.key OR lower(t.lemma) = k.key)
+    let sql = "SELECT t.concept_id FROM concepts k JOIN terms t ON t.id IN (SELECT w.id FROM terms w WHERE w.language = k.language AND w.text_lc = k.key
+                                                          UNION ALL SELECT w.id FROM terms w WHERE w.language = k.language AND lower(w.lemma) = k.key)
                WHERE k.id = ?1 AND t.deleted = 0 AND t.concept_id IS NOT NULL
                  AND NOT EXISTS (SELECT 1 FROM terms l WHERE l.concept_id = k.id AND l.deleted = 0 AND l.status != 0)
                ORDER BY t.text_lc != k.key, t.status = 0, t.id LIMIT 1";
