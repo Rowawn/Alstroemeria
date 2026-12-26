@@ -276,6 +276,13 @@ pub fn read_words(text: &str, lang: &LanguageDef) -> WordList {
             Some(t) => list.words.push(Listed { text: t.display, key: t.key, word_count: t.word_count }),
         }
     }
+    // A list typed in capitals: as the words are in a text. A few in capitals among others are abbreviations.
+    let capitals = |w: &Listed, least: usize| w.text.chars().filter(|c| c.is_alphabetic()).count() >= least && w.text != w.text.to_lowercase() && w.text == w.text.to_uppercase();
+    if list.words.iter().filter(|w| capitals(w, 2)).count() * 2 > list.words.len() {
+        for w in list.words.iter_mut().filter(|w| capitals(w, 1)) {
+            w.text = w.text.to_lowercase();
+        }
+    }
     list
 }
 
@@ -382,6 +389,13 @@ pub(crate) mod tests {
         own::forget(&data, "es");
         assert!(own::find(&data, "es").is_none());
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_pasted_list_in_capitals_is_stored_as_words_are_in_a_text() {
+        let words = |text: &str| read_words(text, &spanish()).words.into_iter().map(|w| w.text).collect::<Vec<_>>();
+        assert_eq!(words("ÁRBOL\nPOR FAVOR\nY\ncasa\nQUÉ"), ["árbol", "por favor", "y", "casa", "qué"]);
+        assert_eq!(words("casa\nADN\nMadrid"), ["casa", "ADN", "Madrid"], "abbreviations and names stay");
     }
 
     #[test]

@@ -183,7 +183,8 @@ nothing. Commands: `src-tauri/src/setup.rs`. Logic: `alst_text::{vocab, wordlist
   taps the ones they don't know, goes on, or back to easier words. Every New word before the end of the last page shown is
   marked, except those tapped and those answered with no.
 - **Own list** (`wordlist::read_words`): one word or short phrase per line, or a table (tab, semicolon, comma) with a word column by its
-  heading or else the first; any encoding `cues::decode` knows. Case and repeats don't matter; accents do.
+  heading or else the first; any encoding `cues::decode` knows. Case and repeats don't matter; accents do. If most of the list is in capitals,
+  its words are stored in small letters; a few in capitals among others (abbreviations) and names stay as typed.
 - **Preview** before saving: how many words, how many of them were never shown (with the rarest and an estimate of how many the learner may
   not know), how many keep the status they have, how many stay New, what was left out. The save works all of this out again itself.
 - **Saving** is one transaction and gives a status only to New words (§4.3 `terms.marked`); it makes no cards. The window lists this device's
