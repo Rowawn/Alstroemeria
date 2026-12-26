@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import KnownWords from "./KnownWords.svelte";
   import LangData from "./LangData.svelte";
   import { api, type Language } from "./api";
   import { langdata } from "./langdata-state.svelte";
 
-  let { languages, onChanged }: { languages: Language[]; onChanged: () => Promise<void> } = $props();
+  let { languages, language, onChanged }: { languages: Language[]; language: Language; onChanged: () => Promise<void> } = $props();
+  let known = $state(false);
   let error = $state("");
 
   onMount(() => langdata.start());
@@ -21,11 +23,16 @@
 </script>
 
 <h1>Languages</h1>
+<h2>Words you already know in {language.name}</h2>
+<p class="muted">Mark many words as known at once, with a quick check or a list of your own, or undo that.</p>
+<button onclick={() => (known = true)}>Set up known words</button>
+{#if known}<KnownWords {language} onClose={() => (known = false)} />{/if}
+<h2>Language data</h2>
 <p class="muted">
   Japanese and Korean split text into words with a dictionary that is not built into the app. Download it once; it is
   also shared between your paired devices.
 </p>
-{#each langdata.packages as p (p.id)}
+{#each langdata.packages.filter((p) => !p.words) as p (p.id)}
   <h2>{p.label}</h2>
   <LangData id={p.id} />
 {/each}

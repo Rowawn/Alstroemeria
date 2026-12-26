@@ -376,6 +376,39 @@ pub fn term_id(language: &str, text_lc: &str) -> String {
     derive_id("terms", &[language, text_lc])
 }
 
+/// A word to give a status: `(text, text_lc, word_count)`.
+pub type NewWord = (String, String, i64);
+
+/// How `mark_new_terms` records what it did in the event log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkLog<'a> {
+    /// A `term.status` for each word.
+    EachWord,
+    /// One `terms.marked` for the batch, naming its source; besides, a `term.status` only for words that had a term or a
+    /// card before. For thousands of words at once.
+    Batch(&'a str),
+}
+
+/// A batch marked with `MarkLog::Batch` on this device that has not been undone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkedBatch {
+    /// For `undo_mark_new`. A string: it doesn't fit a JavaScript number.
+    pub undo: String,
+    pub count: i64,
+    pub source: String,
+    /// Unix ms.
+    pub at: i64,
+}
+
+/// How many words of a batch share a time stamp. Sync sends everything with one stamp in one message, so a stamp for thousands
+/// of words would make one huge message.
+const BATCH_WORDS: usize = 250;
+
+/// `terms.marked` events of this device (?1) without a `terms.unmarked`.
+const LIVE_BATCHES: &str = "FROM events e WHERE e.type = 'terms.marked' AND e.site_id = ?1 AND NOT EXISTS
+    (SELECT 1 FROM events u WHERE u.type = 'terms.unmarked' AND u.site_id = ?1 AND json_extract(u.payload, '$.batch') = CAST(e.hlc AS TEXT))";
+
 /// What `mark_new_terms` did. `stamp` identifies the batch for `undo_mark_new`.
 #[derive(Debug, Clone, Copy)]
 pub struct MarkedTerms {
@@ -905,21 +938,32 @@ impl Store {
 
     /// Give `status` to every one of these words that is New: one without a term gets one, and one whose term has status 0 (a
     /// dictionary form saved as a parent, say) is changed. Others are left alone.
-    pub fn mark_new_terms(&mut self, language: &str, items: &[(String, String, i64)], status: i64) -> Result<MarkedTerms> {
+    pub fn mark_new_terms(&mut self, language: &str, items: &[NewWord], status: i64, log: MarkLog) -> Result<MarkedTerms> {
         let patch = TermPatch { status: Some(status), ..Default::default() };
         validate_patch(&patch)?;
-        let stamp = self.clock.tick(hlc::wall_ms());
+        let mut stamp = self.clock.tick(hlc::wall_ms());
+        let first = stamp;
         let site = self.site_id.clone();
         let tx = self.conn.transaction()?;
         let mut count = 0;
         for (text, text_lc, wc) in items {
             let now: Option<i64> = tx
-                .query_row("SELECT status FROM terms WHERE language = ?1 AND text_lc = ?2 AND deleted = 0", params![language, text_lc], |r| r.get(0))
+                .prepare_cached("SELECT status FROM terms WHERE language = ?1 AND text_lc = ?2 AND deleted = 0")?
+                .query_row(params![language, text_lc], |r| r.get(0))
                 .optional()?;
             if now.unwrap_or(0) == 0 {
-                upsert_term(&tx, &site, stamp, language, text, text_lc, *wc, &patch)?;
+                if log != MarkLog::EachWord && count > 0 && count % BATCH_WORDS == 0 {
+                    stamp = self.clock.tick(hlc::wall_ms());
+                }
+                let alone = log == MarkLog::EachWord
+                    || tx.prepare_cached("SELECT 1 FROM terms WHERE id = ?1 AND (deleted = 0 OR concept_id IS NOT NULL)")?.exists([term_id(language, text_lc)])?;
+                upsert_term_logged(&tx, &site, stamp, language, text, text_lc, *wc, &patch, alone)?;
                 count += 1;
             }
+        }
+        if let (MarkLog::Batch(source), true) = (log, count > 0) {
+            let payload = serde_json::json!({ "count": count, "to": status, "source": source, "first": first.to_string() });
+            insert_event(&tx, &site, stamp, "terms.marked", Some(language), None, &payload)?;
         }
         tx.commit()?;
         Ok(MarkedTerms { count, stamp })
@@ -928,30 +972,69 @@ impl Store {
     /// Take back a `mark_new_terms`, given its `stamp`: tombstones the terms it created and makes the others New again, except
     /// those changed since (any column, or a parent link from or to the term). Returns how many; a second call undoes none.
     pub fn undo_mark_new(&mut self, marked_stamp: u64) -> Result<usize> {
-        let stamp = self.clock.tick(hlc::wall_ms());
+        let mut stamp = self.clock.tick(hlc::wall_ms());
         let site = self.site_id.clone();
         let tx = self.conn.transaction()?;
-        // Every write has its own stamp, and only creating a term writes its `created_at`.
-        let terms: Vec<(String, String, i64, bool)> = tx
+        let batch: Option<(String, Option<String>)> = tx
+            .query_row(
+                &format!("SELECT e.language, json_extract(e.payload, '$.first') {LIVE_BATCHES} AND e.hlc = ?2"),
+                params![site, marked_stamp as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let first = batch.as_ref().and_then(|(_, first)| first.as_ref()?.parse().ok()).unwrap_or(marked_stamp);
+        // Every write has its own stamp (a batch has several, with none of anything else between them), and only creating a
+        // term writes its `created_at`.
+        let terms: Vec<(String, String, i64, bool, bool)> = tx
             .prepare(
-                "SELECT t.id, t.language, t.status, made.row_id IS NOT NULL FROM _changes st JOIN terms t ON t.id = st.row_id
-                 LEFT JOIN _changes made ON made.tbl = 'terms' AND made.row_id = t.id AND made.col = 'created_at' AND made.hlc = ?1 AND made.site_id = ?2
-                 WHERE st.hlc = ?1 AND st.site_id = ?2 AND st.tbl = 'terms' AND st.col = 'status' AND t.deleted = 0
+                "SELECT t.id, t.language, t.status, made.row_id IS NOT NULL,
+                        EXISTS (SELECT 1 FROM events e WHERE e.subject_type = 'term' AND e.subject_id = t.id AND e.hlc = st.hlc AND e.site_id = ?2)
+                 FROM _changes st JOIN terms t ON t.id = st.row_id
+                 LEFT JOIN _changes made ON made.tbl = 'terms' AND made.row_id = t.id AND made.col = 'created_at' AND made.hlc = st.hlc AND made.site_id = ?2
+                 WHERE st.hlc BETWEEN ?3 AND ?1 AND st.site_id = ?2 AND st.tbl = 'terms' AND st.col = 'status' AND t.deleted = 0
                    AND NOT EXISTS (SELECT 1 FROM _changes c WHERE c.tbl = 'terms' AND c.row_id = t.id
-                                   AND (c.hlc > ?1 OR (made.row_id IS NOT NULL AND c.site_id <> ?2 AND c.hlc <> ?1)))
+                                   AND (c.hlc > st.hlc OR (made.row_id IS NOT NULL AND c.site_id <> ?2 AND c.hlc <> st.hlc)))
                    AND NOT EXISTS (SELECT 1 FROM term_parents p JOIN _changes c ON c.tbl = 'term_parents' AND c.row_id = p.id
-                                   WHERE (p.term_id = t.id OR p.parent_id = t.id) AND p.deleted = 0 AND c.hlc > ?1)",
+                                   WHERE (p.term_id = t.id OR p.parent_id = t.id) AND p.deleted = 0 AND c.hlc > st.hlc)",
             )?
-            .query_map(params![marked_stamp as i64, site], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map(params![marked_stamp as i64, site, first as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        for (id, language, status, created) in &terms {
+        for (i, (id, language, status, created, logged)) in terms.iter().enumerate() {
+            if batch.is_some() && i > 0 && i % (4 * BATCH_WORDS) == 0 {
+                stamp = self.clock.tick(hlc::wall_ms());
+            }
             let back = if *created { ("deleted", 1.into()) } else { ("status", 0.into()) };
             update_cols(&tx, "terms", id, &[back], stamp, &site)?;
-            let payload = serde_json::json!({ "from": status, "to": 0 });
-            insert_event(&tx, &site, stamp, "term.status", Some(language), Some(("term", id)), &payload)?;
+            if *logged {
+                let payload = serde_json::json!({ "from": status, "to": 0 });
+                insert_event(&tx, &site, stamp, "term.status", Some(language), Some(("term", id)), &payload)?;
+            }
+        }
+        if let Some((language, _)) = batch {
+            let payload = serde_json::json!({ "count": terms.len(), "batch": marked_stamp.to_string() });
+            insert_event(&tx, &site, stamp, "terms.unmarked", Some(&language), None, &payload)?;
         }
         tx.commit()?;
         Ok(terms.len())
+    }
+
+    /// The keys of every word of a language that isn't New.
+    pub fn marked_keys(&self, language: &str) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT text_lc FROM terms WHERE language = ?1 AND deleted = 0 AND status <> 0")?;
+        Ok(stmt.query_map([language], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The batches of a language that `undo_mark_new` can still take back, newest first.
+    pub fn marked_batches(&self, language: &str) -> Result<Vec<MarkedBatch>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT e.hlc, json_extract(e.payload, '$.count'), COALESCE(json_extract(e.payload, '$.source'), '') {LIVE_BATCHES}
+             AND e.language = ?2 ORDER BY e.hlc DESC"
+        ))?;
+        let rows = stmt.query_map(params![self.site_id, language], |r| {
+            let stamp: i64 = r.get(0)?;
+            Ok(MarkedBatch { undo: stamp.to_string(), count: r.get(1)?, source: r.get(2)?, at: stamp >> 16 })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn find_term(&self, language: &str, text_lc: &str) -> Result<Option<Term>> {
@@ -1320,6 +1403,18 @@ impl Store {
              WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![after, limit as i64], |r| Ok((r.get::<_, i64>(0)?, event_row(r, 1, &self.site_id)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Every event after `after` that a listener needs to hear of when a batch was marked or unmarked: not the `term.status` of
+    /// each word, unless the word has a card. The batch has an event of its own.
+    pub fn batch_events_after(&self, after: i64) -> Result<Vec<EventRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, hlc, type, language, subject_type, subject_id, payload, site_id FROM events e WHERE rowid > ?1
+             AND (type <> 'term.status' OR EXISTS (SELECT 1 FROM terms t WHERE t.id = e.subject_id AND t.concept_id IS NOT NULL))
+             ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([after], |r| event_row(r, 0, &self.site_id))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -1782,8 +1877,19 @@ fn find_term(conn: &Connection, language: &str, text_lc: &str) -> Result<Option<
     Ok(conn.query_row("SELECT id FROM terms WHERE id = ?1 AND deleted = 0", [term_id(language, text_lc)], |r| r.get(0)).ok())
 }
 
+/// Whether there is a row, deleted or not.
+fn row_exists(conn: &Connection, tbl: &str, id: &str) -> Result<bool> {
+    Ok(conn.prepare_cached(&format!("SELECT 1 FROM {tbl} WHERE id = ?1"))?.exists([id])?)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn upsert_term(
+fn upsert_term(tx: &Transaction, site: &str, stamp: u64, language: &str, text: &str, text_lc: &str, word_count: i64, patch: &TermPatch) -> Result<String> {
+    upsert_term_logged(tx, site, stamp, language, text, text_lc, word_count, patch, true)
+}
+
+/// `log`: write a `term.status` if the status changes.
+#[allow(clippy::too_many_arguments)]
+fn upsert_term_logged(
     tx: &Transaction,
     site: &str,
     stamp: u64,
@@ -1792,6 +1898,7 @@ fn upsert_term(
     text_lc: &str,
     word_count: i64,
     patch: &TermPatch,
+    log: bool,
 ) -> Result<String> {
     let opt = |v: &Option<String>| -> Value { v.clone().map_or(Value::Null, Value::Text) };
     match find_term(tx, language, text_lc)? {
@@ -1810,7 +1917,7 @@ fn upsert_term(
             ];
             // A tombstone of the same term is revived: every column is written again with a fresh clock, so
             // nothing of the deleted row comes back (SPEC §9.1).
-            let revive = tx.query_row("SELECT count(*) FROM terms WHERE id = ?1", [&id], |r| Ok(r.get::<_, i64>(0)? > 0))?;
+            let revive = row_exists(tx, "terms", &id)?;
             for (name, v) in [
                 ("translation", &patch.translation),
                 ("reading", &patch.reading),
@@ -1822,7 +1929,7 @@ fn upsert_term(
                 }
             }
             put_row(tx, "terms", &id, &cols, stamp, site)?;
-            if status != 0 {
+            if log && status != 0 {
                 let payload = serde_json::json!({ "from": 0, "to": status });
                 insert_event(tx, site, stamp, "term.status", Some(language), Some(("term", &id)), &payload)?;
             }
@@ -1850,7 +1957,7 @@ fn upsert_term(
             if !changes.is_empty() {
                 update_cols(tx, "terms", &id, &changes, stamp, site)?;
             }
-            if let Some(to) = patch.status.filter(|s| *s != status) {
+            if let Some(to) = patch.status.filter(|s| log && *s != status) {
                 let payload = serde_json::json!({ "from": status, "to": to });
                 insert_event(tx, site, stamp, "term.status", Some(language), Some(("term", &id)), &payload)?;
             }
@@ -1880,7 +1987,7 @@ fn insert_event(
 /// Update several columns of one row and record each in `_changes`.
 pub(crate) fn update_cols(tx: &Transaction, tbl: &str, id: &str, cols: &[(&str, Value)], stamp: u64, site: &str) -> Result<()> {
     for (col, v) in cols {
-        let n = tx.execute(&format!("UPDATE {tbl} SET {col} = ?1 WHERE id = ?2"), params![v, id])?;
+        let n = tx.prepare_cached(&format!("UPDATE {tbl} SET {col} = ?1 WHERE id = ?2"))?.execute(params![v, id])?;
         if n == 0 {
             return Err(Error::Invalid(format!("no {tbl} row {id}")));
         }
@@ -1895,7 +2002,7 @@ pub(crate) fn insert_row(tx: &Transaction, tbl: &str, id: &str, cols: &[(&str, V
     let sql = format!("INSERT INTO {tbl} (id, {}) VALUES (?1, {})", names.join(", "), marks.join(", "));
     let mut args: Vec<Value> = vec![id.to_string().into()];
     args.extend(cols.iter().map(|(_, v)| v.clone()));
-    tx.execute(&sql, rusqlite::params_from_iter(args))?;
+    tx.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(args))?;
     for (col, v) in cols {
         record_change(tx, tbl, id, col, v, stamp, site)?;
     }
@@ -1904,20 +2011,19 @@ pub(crate) fn insert_row(tx: &Transaction, tbl: &str, id: &str, cols: &[(&str, V
 
 /// Insert the row, or if it exists (a tombstone being revived) write every given column again.
 fn put_row(tx: &Transaction, tbl: &str, id: &str, cols: &[(&str, Value)], stamp: u64, site: &str) -> Result<()> {
-    let exists = tx.query_row(&format!("SELECT count(*) FROM {tbl} WHERE id = ?1"), [id], |r| Ok(r.get::<_, i64>(0)? > 0))?;
-    if exists { update_cols(tx, tbl, id, cols, stamp, site) } else { insert_row(tx, tbl, id, cols, stamp, site) }
+    if row_exists(tx, tbl, id)? { update_cols(tx, tbl, id, cols, stamp, site) } else { insert_row(tx, tbl, id, cols, stamp, site) }
 }
 
 /// Upsert the column clock; the write wins only if `(hlc, site_id)` is newer. Also advances this site's
 /// entry in the sync vector (SPEC §9.2).
 fn record_change(tx: &Transaction, tbl: &str, row: &str, col: &str, v: &Value, stamp: u64, site: &str) -> Result<()> {
     crate::sync::bump_clock(tx, site, stamp)?;
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO _changes (tbl, row_id, col, value, hlc, site_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(tbl, row_id, col) DO UPDATE SET value = excluded.value, hlc = excluded.hlc, site_id = excluded.site_id
          WHERE (excluded.hlc, excluded.site_id) > (_changes.hlc, _changes.site_id)",
-        params![tbl, row, col, v, stamp as i64, site],
-    )?;
+    )?
+    .execute(params![tbl, row, col, v, stamp as i64, site])?;
     Ok(())
 }
 
@@ -2125,7 +2231,7 @@ mod tests {
         s.save_term("es", "uno", "uno", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
         let items: Vec<(String, String, i64)> =
             ["uno", "dos", "tres"].iter().map(|w| (w.to_string(), w.to_string(), 1)).collect();
-        assert_eq!(s.mark_new_terms("es", &items, 99).unwrap().count, 2);
+        assert_eq!(s.mark_new_terms("es", &items, 99, MarkLog::EachWord).unwrap().count, 2);
         let by: std::collections::HashMap<_, _> = s.term_states("es").unwrap().into_iter().map(|t| (t.text_lc, t.status)).collect();
         assert_eq!((by["uno"], by["dos"], by["tres"]), (3, 99, 99));
         assert_eq!(s.list_terms("es", 99, 99).unwrap().len(), 2);
@@ -2136,11 +2242,11 @@ mod tests {
         let mut s = Store::open_in_memory().unwrap();
         let word = |w: &str| (w.to_string(), w.to_string(), 1);
         s.save_term("es", "old", "old", 1, &TermPatch { status: Some(3), ..Default::default() }).unwrap();
-        s.mark_new_terms("es", &[word("earlier")], 99).unwrap();
+        s.mark_new_terms("es", &[word("earlier")], 99, MarkLog::EachWord).unwrap();
         // "gone" was deleted once, with a translation; finishing brings it back blank.
         s.save_term("es", "gone", "gone", 1, &TermPatch { translation: Some("x".into()), ..Default::default() }).unwrap();
         s.delete_term("es", "gone").unwrap();
-        let made = s.mark_new_terms("es", &["old", "gone", "plain", "edited", "parent", "child", "again"].map(word), 99).unwrap();
+        let made = s.mark_new_terms("es", &["old", "gone", "plain", "edited", "parent", "child", "again"].map(word), 99, MarkLog::EachWord).unwrap();
         assert_eq!(made.count, 6);
 
         s.save_term("es", "edited", "edited", 1, &TermPatch { translation: Some("t".into()), ..Default::default() }).unwrap();
@@ -2171,7 +2277,7 @@ mod tests {
         let before: Vec<Term> = [&hablar, &pack].map(|id| s.get_term(id).unwrap()).to_vec();
 
         let words = ["hablar", "pack", "edited", "hablaron", "fresh"].map(|w| (w.to_string(), w.to_string(), 1));
-        let made = s.mark_new_terms("es", &words, 99).unwrap();
+        let made = s.mark_new_terms("es", &words, 99, MarkLog::EachWord).unwrap();
         assert_eq!(made.count, 4);
         let status = |s: &Store, w: &str| s.find_term("es", w).unwrap().map(|t| t.status);
         assert_eq!(["hablar", "pack", "edited", "hablaron", "fresh", "elsewhere"].map(|w| status(&s, w)), [99, 99, 99, 2, 99, 0].map(Some));
@@ -2184,6 +2290,106 @@ mod tests {
         assert_eq!(after, before);
         assert_eq!(s.get_term(&form).unwrap().parents[0].id, hablar);
         assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 0, "only once");
+    }
+
+    #[test]
+    fn a_batch_is_logged_once_listed_and_undone_as_a_whole() {
+        let word = |w: &str| (w.to_string(), w.to_lowercase(), 1);
+        let status = |v| TermPatch { status: Some(v), ..Default::default() };
+        let mut s = Store::open_in_memory().unwrap();
+        s.save_term("es", "Learning", "learning", 1, &status(2)).unwrap();
+        s.save_term("es", "Ignored", "ignored", 1, &status(98)).unwrap();
+        s.save_term("es", "Seeded", "seeded", 1, &TermPatch { translation: Some("t".into()), ..status(0) }).unwrap();
+        s.save_term("es", "Gone", "gone", 1, &status(3)).unwrap();
+        s.delete_term("es", "gone").unwrap();
+        let before = s.term_states("es").unwrap();
+        let each = event_count(&s, "term.status");
+        let cursor = s.last_event_rowid().unwrap();
+
+        let words = ["Learning", "Ignored", "Seeded", "Gone", "Casa", "Perro", "Gato", "Casa"].map(word);
+        let made = s.mark_new_terms("es", &words, 99, MarkLog::Batch("sweep")).unwrap();
+        assert_eq!(made.count, 5, "a word twice in the list counts once");
+        assert_eq!(event_count(&s, "terms.marked"), 1);
+        assert_eq!(event_count(&s, "term.status") - each, 1, "only the word that had a term");
+        assert_eq!(s.find_term("es", "learning").unwrap().unwrap().status, 2);
+        assert_eq!(s.find_term("es", "ignored").unwrap().unwrap().status, 98);
+        assert_eq!(s.find_term("es", "gone").unwrap().unwrap().translation, None);
+        let sent: Vec<String> = s.batch_events_after(cursor).unwrap().into_iter().map(|e| e.ty).collect();
+        assert_eq!(sent, ["terms.marked"], "listeners hear of the batch, not of each word");
+
+        let batches = s.marked_batches("es").unwrap();
+        assert_eq!((batches.len(), batches[0].count, batches[0].source.as_str()), (1, 5, "sweep"));
+        assert_eq!(batches[0].undo, made.stamp.to_string());
+        assert!(s.marked_batches("ko").unwrap().is_empty());
+
+        s.save_term("es", "Perro", "perro", 1, &status(1)).unwrap();
+        assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 4);
+        assert_eq!(event_count(&s, "terms.unmarked"), 1);
+        assert!(s.marked_batches("es").unwrap().is_empty());
+        let perro = s.find_term("es", "perro").unwrap().unwrap();
+        assert_eq!(perro.status, 1);
+        s.delete_term("es", "perro").unwrap();
+        let after = s.term_states("es").unwrap();
+        let brief = |v: &[TermStateRow]| v.iter().map(|t| (t.id.clone(), t.status)).collect::<Vec<_>>();
+        assert_eq!(brief(&after), brief(&before));
+        // And again.
+        assert_eq!(s.mark_new_terms("es", &words, 99, MarkLog::Batch("sweep")).unwrap().count, 5);
+        assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 0, "the first batch is done with");
+        assert_eq!(event_count(&s, "terms.unmarked"), 1);
+        // Nothing new: nothing to undo.
+        s.mark_new_terms("es", &words, 99, MarkLog::Batch("sweep")).unwrap();
+        assert_eq!(s.marked_batches("es").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_word_with_a_card_marked_in_a_batch_is_still_announced() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.save_term("es", "hablar", "hablar", 1, &TermPatch::default()).unwrap();
+        s.conn.execute("INSERT INTO concepts (id, created_at, language, key) VALUES ('k', 1, 'es', 'hablar')", []).unwrap();
+        s.conn.execute("UPDATE terms SET concept_id = 'k'", []).unwrap();
+        let cursor = s.last_event_rowid().unwrap();
+        s.mark_new_terms("es", &["hablar", "casa"].map(|w| (w.to_string(), w.to_string(), 1)), 99, MarkLog::Batch("list")).unwrap();
+        let sent: Vec<String> = s.batch_events_after(cursor).unwrap().into_iter().map(|e| e.ty).collect();
+        assert_eq!(sent, ["term.status", "terms.marked"]);
+    }
+
+    /// Measures; run with `cargo test --release -p alst-core ten_thousand -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn ten_thousand_words() {
+        let dir = std::env::temp_dir().join(format!("alst-10k-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::open(&dir.join("a.db")).unwrap();
+        let mut b = Store::open(&dir.join("b.db")).unwrap();
+        let words: Vec<NewWord> = (0..10_000).map(|i| (format!("palabra{i}"), format!("palabra{i}"), 1)).collect();
+        let t = std::time::Instant::now();
+        let made = s.mark_new_terms("es", &words, 99, MarkLog::Batch("sweep")).unwrap();
+        println!("save {:?}", t.elapsed());
+        let send = |s: &Store, b: &mut Store, what: &str| {
+            let (mut n, mut bytes, mut longest, mut batches) = (0, 0, std::time::Duration::ZERO, 0);
+            let t = std::time::Instant::now();
+            let mut cursor = crate::sync::Cursor::new(b.vector().unwrap());
+            loop {
+                let batch = s.next_batch(&mut cursor, 500).unwrap();
+                if batch.is_empty() {
+                    break;
+                }
+                (n, batches) = (n + batch.changes.len() + batch.events.len(), batches + 1);
+                bytes += serde_json::to_vec(&batch).unwrap().len();
+                let one = std::time::Instant::now();
+                b.apply(&batch).unwrap();
+                longest = longest.max(one.elapsed());
+            }
+            println!("sync of {what}: {n} rows, {batches} batches, {} kB as JSON, {:?}, longest apply {longest:?}", bytes / 1000, t.elapsed());
+        };
+        send(&s, &mut b, "save");
+        assert_eq!(b.term_states("es").unwrap().len(), 10_000);
+        let t = std::time::Instant::now();
+        assert_eq!(s.undo_mark_new(made.stamp).unwrap(), 10_000);
+        println!("undo {:?}", t.elapsed());
+        send(&s, &mut b, "undo");
+        assert_eq!(b.term_states("es").unwrap().len(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

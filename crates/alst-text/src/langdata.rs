@@ -26,7 +26,28 @@ pub struct Pinned {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    /// Set for a word list (SPEC §3.4), missing for a tokenizer dictionary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<WordsPin>,
 }
+
+/// What the pinned list says about a word list package. All of it is shown to the user.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WordsPin {
+    /// Language id, as in the language's manifest.
+    pub language: String,
+    /// What it is called, such as "Spanish subtitles 2018".
+    pub name: String,
+    /// Licence name and address, whom to credit, and where it is from.
+    pub license: String,
+    pub license_url: String,
+    pub attribution: String,
+    pub source_url: String,
+}
+
+/// The list inside a word list package: `word count` lines.
+pub const WORDS_FILE: &str = "words.txt";
 
 /// `langdata.json` inside a package.
 #[derive(Debug, Deserialize)]
@@ -50,6 +71,8 @@ pub struct Status {
     pub installed: bool,
     /// The pin is still a placeholder (no release has published this package), so it can't be downloaded.
     pub published: bool,
+    /// A word list and not a tokenizer dictionary.
+    pub words: Option<WordsPin>,
 }
 
 pub fn pinned() -> Vec<Pinned> {
@@ -97,11 +120,19 @@ pub fn status(data: &Path) -> Vec<Status> {
             label: label(&p.id),
             installed: installed(data, &p.id).is_some(),
             published: is_published(&p),
+            words: p.words,
             id: p.id,
             version: p.version,
             size: p.size,
         })
         .collect()
+}
+
+/// The word list package for a language: its pin, and its folder if it is installed.
+pub fn words_package(data: &Path, language: &str) -> Option<(Pinned, Option<PathBuf>)> {
+    let pin = pinned().into_iter().find(|p| p.words.as_ref().is_some_and(|w| w.language == language))?;
+    let dir = installed(data, &pin.id);
+    Some((pin, dir))
 }
 
 /// Point the tokenizers at every installed package. Call at start and after an install.
@@ -183,6 +214,9 @@ fn install_zip_with(data: &Path, zip_path: &Path, pins: &[Pinned]) -> Result<Str
             };
             let mut out = File::create(tmp.join(leaf)).map_err(io)?;
             std::io::copy(&mut f, &mut out).map_err(io)?;
+        }
+        if pin.words.is_some() && !manifest.files.iter().any(|f| f == WORDS_FILE) {
+            return Err(Error::Import(format!("package is missing {WORDS_FILE}")));
         }
         for f in &manifest.files {
             if !tmp.join(f).is_file() {
@@ -307,7 +341,7 @@ mod tests {
     }
 
     fn pin_for(bytes: &[u8], url: String) -> Pinned {
-        Pinned { id: "ja-ipadic".into(), version: "1".into(), url, sha256: hex(&Sha256::digest(bytes)), size: bytes.len() as u64 }
+        Pinned { id: "ja-ipadic".into(), version: "1".into(), url, sha256: hex(&Sha256::digest(bytes)), size: bytes.len() as u64, words: None }
     }
 
     /// Tiny HTTP server: answers `GET` with `Range` support. `cut_first` drops the first connection
@@ -424,6 +458,33 @@ mod tests {
         assert_eq!(fs::read(dir.join("dict.trie")).unwrap(), b"xyz");
         assert!(!install_dir(&data, "ja-ipadic", "0").exists());
         assert!(!dir.with_extension("installing").exists());
+    }
+
+    #[test]
+    fn a_word_list_is_a_package_like_any_other() {
+        let data = tmp("words");
+        let zip_path = data.join("p.zip");
+        let install = |files: &str, entry: &str| {
+            let manifest = format!(r#"{{"id":"es-words","engine":"words","version":"1","files":[{files}]}}"#);
+            write_zip(&zip_path, &[("langdata.json", manifest.as_bytes()), (entry, b"de 9\nque 8\n"), ("LICENSE.txt", b"lic")]);
+            let words = WordsPin { language: "es".into(), ..Default::default() };
+            let pin = Pinned { id: "es-words".into(), words: Some(words), ..pin_for(&fs::read(&zip_path).unwrap(), String::new()) };
+            install_zip_with(&data, &zip_path, &[pin])
+        };
+        assert!(install(r#""other.txt""#, "other.txt").unwrap_err().to_string().contains("missing words.txt"));
+        assert_eq!(install(r#""words.txt""#, "words.txt").unwrap(), "es-words");
+        assert!(install_dir(&data, "es-words", "1").join(WORDS_FILE).is_file());
+    }
+
+    /// Whoever fills in the pin of a word list must fill in all of it: its licence asks for the credit to be shown.
+    #[test]
+    fn a_published_word_list_names_its_licence_and_source() {
+        for p in pinned().iter().filter(|p| is_published(p)) {
+            let Some(w) = &p.words else { continue };
+            assert!(p.url.starts_with("https://") && p.size > 0, "{}", p.id);
+            assert!([&w.name, &w.license, &w.attribution].iter().all(|f| !f.is_empty()), "{}", p.id);
+            assert!([&w.license_url, &w.source_url].iter().all(|f| f.starts_with("https://")), "{}", p.id);
+        }
     }
 
     #[test]

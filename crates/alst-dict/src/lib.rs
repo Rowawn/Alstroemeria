@@ -604,6 +604,35 @@ pub fn lookup(conn: &Connection, language: &str, query: &str, limit: usize) -> R
     Ok(find(conn, language, query, limit)?.into_iter().map(|f| f.result).collect())
 }
 
+/// Whether the enabled dictionaries of a language have a word, by its lower-case form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Has {
+    No,
+    /// Only with capitals: María, ONU.
+    Name,
+    Word,
+}
+
+/// Asks for one word at a time; keep it for many.
+pub struct WordCheck<'a>(rusqlite::Statement<'a>, &'a str);
+
+impl<'a> WordCheck<'a> {
+    pub fn new(conn: &'a Connection, language: &'a str) -> Result<Self> {
+        let sql = "SELECT max(e.term = e.term_lc) FROM local_dict_entries e JOIN local_dict_dicts d ON d.id = e.dict_id
+                   WHERE e.term_lc = ?1 AND d.language = ?2 AND d.enabled = 1 AND d.building = 0";
+        Ok(WordCheck(conn.prepare(sql)?, language))
+    }
+
+    pub fn has(&mut self, word: &str) -> Result<Has> {
+        let plain: Option<bool> = self.0.query_row([word, self.1], |r| r.get(0))?;
+        Ok(match plain {
+            None => Has::No,
+            Some(false) => Has::Name,
+            Some(true) => Has::Word,
+        })
+    }
+}
+
 struct Found {
     result: LookupResult,
     rules: String,
@@ -1448,6 +1477,18 @@ mod tests {
         assert_eq!(word(&conn, "hablara").only_form(), Some("hablar"));
         let vino = word(&conn, "vino");
         assert!(vino.headword && vino.only_form().is_none(), "a noun too, says the first dictionary");
+    }
+
+    #[test]
+    fn telling_words_from_names() {
+        let mut conn = alst_core::db::open_in_memory().unwrap();
+        import(&mut conn, &es_en(), "es", 1).unwrap();
+        let id = import(&mut conn, &es_es(), "es", 2).unwrap().id;
+        conn.execute("INSERT INTO local_dict_entries (dict_id, term, term_lc, glossary) VALUES (?1, 'María', 'maría', '[]')", [id]).unwrap();
+        let has = |language: &str, w: &str| WordCheck::new(&conn, language).unwrap().has(w).unwrap();
+        assert_eq!((has("es", "casa"), has("es", "maría"), has("es", "zzz"), has("ja", "casa")), (Has::Word, Has::Name, Has::No, Has::No));
+        set_enabled(&conn, id, false).unwrap();
+        assert_eq!(WordCheck::new(&conn, "es").unwrap().has("maría").unwrap(), Has::No);
     }
 
     #[test]

@@ -155,6 +155,39 @@ another device is shown but can't be opened.
 - **"…" on each item:** Parts, Rename, Delete (§4.5). **Add** opens a window with every way to add (§8, §10), into the active language. An
   import goes on when that window is closed, and says when it is done or failed.
 
+### 3.4 Known words (M12)
+
+A window that marks many words as known (status 99) at once: the quick check and the sweep, or a list the learner pastes or opens.
+Home offers it while the active language has fewer than 200 words with a status (until "Not now", per language on this device);
+Settings → Languages always has it. State: `ui/src/lib/setup.svelte.ts`, kept until the app closes, so closing the window loses
+nothing. Commands: `src-tauri/src/setup.rs`. Logic: `alst_text::{vocab, wordlist}`, `Store::mark_new_terms`.
+
+- **Frequency list** (`wordlist::read_frequency`): text lines with a word and a count, in any order (tabs, commas, a rank in front and
+  headings are fine; without counts, the order counts). It lists forms, not dictionary forms, since each form has its own status
+  (ADR 0001). Cleaning keeps entries that are one word by the language's own tokenizer, and drops single letters beyond the 100 most
+  common words, three equal letters in a row, words written only with a capital in a list that has both, and repeats by term key
+  (counts added up). If the installed dictionaries have at least 70% of the 1,000 most common words, words they lack, or have only
+  with a capital (names), are dropped too; where many ordinary words have a capital (German), names stay. The first 50,000 words are
+  used; under 500 the list is refused. Rank = index in the result.
+- **Where it comes from:** the learner's own file (`<data>/wordlists/<language>.txt`, on this device only) if there is one, else a language
+  data package (§17.3). With neither, the window says so, and offers a file or pasting words.
+- **Quick check** (`vocab`): two rounds of 14 real and 6 invented words. The first goes evenly over the logarithm of the rank; the second over
+  the part where the first leaves doubt. Seeded, so a seed always gives the same words. Invented words come from which letter follows
+  which two in the list's words; one is refused if the list or a dictionary has it, or if a list word begins the same way (it may be a
+  form the list lacks). Yes by →, Y or button, no by ←, N or button; Backspace goes back; stopping is possible after 12 real words.
+- **Estimate:** Bayesian, over learners who know the word at rank r with the chance `1 / (1 + (r / middle)^(1 / width))` and say yes to
+  an unknown word, real or invented, with the same chance `guess`. Shown as "about" with its 80% range, to two digits.
+- **Sweep:** pages of 50 New words in order of rank, from the last rank likely known (85%), but between 40% and 80% of the estimate. The learner
+  taps the ones they don't know, goes on, or back to easier words. Every New word before the end of the last page shown is
+  marked, except those tapped and those answered with no.
+- **Own list** (`wordlist::read_words`): one word or short phrase per line, or a table (tab, semicolon, comma) with a word column by its
+  heading or else the first; any encoding `cues::decode` knows. Case and repeats don't matter; accents do.
+- **Preview** before saving: how many words, how many of them were never shown (with the rarest and an estimate of how many the learner may
+  not know), how many keep the status they have, how many stay New, what was left out. The save works all of this out again itself.
+- **Saving** is one transaction and gives a status only to New words (§4.3 `terms.marked`); it makes no cards. The window lists this device's
+  batches that can be undone, whenever they were made; undo makes the words New again except those changed since.
+  10,000 words on a Mac (release build): save 0.8 s, undo 0.8 s, sync 1.5 s in 40 messages of about 320 kB.
+
 ## 4. Data model
 
 ### 4.1 Conventions
@@ -215,6 +248,8 @@ Append-only, never updated. It records what happened, so future modules (statist
 | type | payload |
 |---|---|
 | `term.status` | `{from, to}`; undoing "mark remaining new words as known" writes `{from: 99, to: 0}` for each word taken back (M12). "New" is what the reader shows as New: a word without a term or with status 0 (a dictionary form saved as a parent, a word from a pack). Undo returns each to that, except terms changed since |
+| `terms.marked` | `{count, to, source: "sweep"\|"list", first}`: many words marked at once (§3.4). Only words that had a term or a card before get a `term.status` too. The batch has a time stamp for every 250 words, so that sync doesn't send it as one message; `first` is the first of them, and the event has the last |
+| `terms.unmarked` | `{count, batch}`: that batch undone; `batch` is its last time stamp. Listeners in the app get these two events and only the `term.status` of words with a card |
 | `term.lookup` | `{source: "popup"|"dict", dict_id}` |
 | `part.read` | `{words_read, unknown_count, duration_ms}` |
 | `media.listen` | `{part_id, seconds}` |
@@ -1752,6 +1787,10 @@ Ids: `ja-ipadic`, `ko-kodic`.
   development too, uses installed language data. A loaded directory wins over an embedded dictionary.
 - **Package layout:** flat zip (`langdata.json`, `LICENSE.txt`, `char_def.bin`, `dict.*`, `matrix.mtx`, `metadata.json`,
   `unk.bin`); subfolders are refused. The pin's sha256 is of the zip, which is also its media-store id.
+- **Word lists** (§3.4) are packages of the same kind, one per language (`es-words`): the zip holds `words.txt` (`word count` lines),
+  `LICENSE.txt` and `langdata.json` (`engine: "words"`, `files: ["words.txt"]`). The pin has `words: {language, name, license,
+  licenseUrl, attribution, sourceUrl}`, all of it shown with the list; a test refuses a published pin with any of it empty. **Not
+  published yet:** `es-words` in `crates/alst-text/langdata.json` is a placeholder (sha256 of zeros, no url), so the app offers no download.
 - **Errors:** a language whose data is missing still loads; tokenizing returns `Error::LangData(id)`, and the shell
   fails reader and import commands with the string `langdata:<id>`, which the UI turns into the download card.
   Nothing is tokenized or cached without the data.

@@ -282,6 +282,40 @@ export type HomeOverview = {
   held: number;
 };
 
+/** Setup of known words (SPEC §3.4). `rank`: place in the frequency list, null for an invented word. */
+export type WordAnswer = { rank: number | null; yes: boolean };
+export type WordBatch = { undo: string; count: number; source: string; at: number };
+export type SetupState = {
+  marked: number;
+  ownList: string | null;
+  package: { id: string; installed: boolean; language: string; name: string; license: string; licenseUrl: string; attribution: string; sourceUrl: string } | null;
+  batches: WordBatch[];
+};
+export type WordEstimate = {
+  known: number;
+  low: number;
+  high: number;
+  wholeList: boolean;
+  start: number;
+  invented: number;
+  inventedYes: number;
+};
+export type WordPage = { start: number; end: number; words: { text: string; key: string }[] };
+export type WordPick =
+  | { from: "sweep"; total: number; answers: WordAnswer[]; start: number; end: number; unknown: string[] }
+  | { from: "pasted"; text: string };
+export type WordPreview = {
+  words: number;
+  assumed: number;
+  doubtful: number;
+  rarestAssumed: string[];
+  already: number;
+  refused: number;
+  skipped: number;
+  repeated: number;
+  sample: string[];
+};
+
 const bytesOf = async (file: Blob) => new Uint8Array(await file.arrayBuffer());
 
 /** Commands run side by side, so what reads or moves the learner's place waits for a reader that is still saving it. */
@@ -372,6 +406,20 @@ export const api = {
   finishPart: (partId: string, markKnown: boolean, durationMs: number) =>
     invoke<{ marked: number; undo: string | null }>("finish_part", { partId, markKnown, durationMs }),
   undoFinish: (undo: string) => invoke<number>("undo_finish", { undo }),
+  // Known words (SPEC §3.4).
+  setupState: (language: string) => invoke<SetupState>("setup_state", { language }),
+  setupList: (language: string) => invoke<{ words: number; dropped: Record<"notWords" | "names" | "repeated" | "unlisted", number> }>("setup_list", { language }),
+  setupKeepList: async (language: string, file: File) =>
+    invoke<void>("setup_keep_list", await bytesOf(file), { headers: { "x-language": language, "x-filename": encodeURIComponent(file.name) } }),
+  setupForgetList: (language: string) => invoke<void>("setup_forget_list", { language }),
+  setupReadText: async (file: File) => invoke<string>("setup_read_text", await bytesOf(file)),
+  setupQuestions: (language: string, seed: number, answers: WordAnswer[], shown: string[]) =>
+    invoke<{ text: string; rank: number | null }[]>("setup_questions", { language, seed, answers, shown }),
+  setupEstimate: (language: string, answers: WordAnswer[]) => invoke<WordEstimate | null>("setup_estimate", { language, answers }),
+  setupPage: (language: string, at: number, before: boolean) => invoke<WordPage>("setup_page", { language, at, before }),
+  setupPreview: (language: string, pick: WordPick) => invoke<WordPreview>("setup_preview", { language, pick }),
+  setupSave: (language: string, pick: WordPick) => invoke<{ marked: number; undo: string }>("setup_save", { language, pick }),
+  setupUndo: (undo: string) => invoke<number>("setup_undo", { undo }),
   dictionaries: () => invoke<DictInfo[]>("list_dictionaries"),
   importDictionary: async (language: string, file: File) =>
     invoke<DictInfo>("import_dictionary", await bytesOf(file), { headers: { "x-language": language } }),

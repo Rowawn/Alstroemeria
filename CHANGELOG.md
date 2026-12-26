@@ -17,6 +17,10 @@ their own versions.
 - The reader's header is one slim strip: back, title and chapter, "3 of 24" with arrows (press it for all parts), and a menu for the rest. On a phone the
   player is much smaller and each sentence has the whole width, so several lines of text stay in sight beside an open word.
 - On phones, buttons and checkboxes everywhere are large enough to press, and a review card fits with its answer buttons.
+- Known words: tell the app which words you already know, on Home while a language is new, and in Settings → Languages. A quick check of about 40
+  words, some of them invented, estimates how many you know; then you look through pages of 50 words around that level and tap the ones
+  you don't know. Or paste or open a list of your own. You see how many words it is before anything is saved, words that have a status
+  are never changed, and all of it can be undone later. The check needs a list of words by how common they are, which for now is a file you choose.
 - Quiet, on Home: a plan without listening or speaking, and Review without sound on this device.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.

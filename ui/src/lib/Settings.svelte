@@ -33,7 +33,7 @@
       title: "Learning",
       rows: [
         { id: "dictionaries", title: "Dictionaries", icon: "book", text: "Add, order, turn on or off" },
-        { id: "languages", title: "Languages", icon: "globe", text: "Language data, how word forms are described" },
+        { id: "languages", title: "Languages", icon: "globe", text: "Words you already know, language data, how word forms are described" },
         { id: "transcription", title: "Transcription", icon: "podcast", text: "Text for audio and video without subtitles" },
       ],
     },
@@ -68,7 +68,7 @@
 {#if section === "dictionaries"}
   <Dictionaries {languages} language={language.id} />
 {:else if section === "languages"}
-  <Languages {languages} onChanged={onLanguagesChanged} />
+  <Languages {languages} {language} onChanged={onLanguagesChanged} />
 {:else if section === "transcription"}
   <Transcription {languages} language={language.id} screens={transcription} onOpenExtensions={() => open("extensions")} onChanged={onExtensionsChanged} />
 {:else if section === "appearance"}

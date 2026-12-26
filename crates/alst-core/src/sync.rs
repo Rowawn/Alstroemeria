@@ -132,11 +132,11 @@ fn vector_json(v: &Vector) -> String {
 
 /// Bump the vector entry for `site` (never lowers it).
 pub(crate) fn bump_clock(conn: &Connection, site: &str, stamp: u64) -> rusqlite::Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO local_sync_clock (site_id, hlc) VALUES (?1, ?2)
          ON CONFLICT(site_id) DO UPDATE SET hlc = excluded.hlc WHERE excluded.hlc > local_sync_clock.hlc",
-        params![site, stamp as i64],
-    )?;
+    )?
+    .execute(params![site, stamp as i64])?;
     Ok(())
 }
 

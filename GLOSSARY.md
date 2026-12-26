@@ -32,6 +32,10 @@ _Avoid_: Variant, inflection
 A short test that estimates how many of a language's most common words the learner already knows.
 _Avoid_: Placement test, level test
 
+**Frequency list**:
+A language's words in order of how common they are, each form on its own. The quick check and the sweep take their words from it.
+_Avoid_: Corpus, dictionary
+
 **Sweep**:
 A review of words around the quick check's estimate, in which the learner unmarks the ones they don't know before the rest are saved as known.
 _Avoid_: Bulk mark, import

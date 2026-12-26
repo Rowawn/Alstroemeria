@@ -12,5 +12,13 @@
     "url": "https://github.com/Rowawn/Alstroemeria/releases/download/langdata-ko-kodic-1/langdata-ko-kodic-1.zip",
     "sha256": "59f3ef7de98efebce4593435be2db46515dbb9a7bb6ffeb107d0dc90cecb598d",
     "size": 19561222
+  },
+  {
+    "id": "es-words",
+    "version": "1",
+    "url": "",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "size": 0,
+    "words": { "language": "es", "name": "", "license": "", "licenseUrl": "", "attribution": "", "sourceUrl": "" }
   }
 ]

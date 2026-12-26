@@ -10,6 +10,8 @@ export type LangDataStatus = {
   size: number;
   installed: boolean;
   published: boolean;
+  /** Set for a word list (SPEC §3.4) and not a tokenizer dictionary. */
+  words: { language: string } | null;
 };
 
 /** The core reports missing data as `langdata:<id>`. */

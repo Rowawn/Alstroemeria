@@ -9,6 +9,8 @@ pub mod lang;
 pub mod langdata;
 pub mod morph;
 pub mod reader;
+pub mod vocab;
+pub mod wordlist;
 
 pub use lang::{LanguageDef, LookupUrl, TermInfo, TermKey, Token};
 pub use reader::{Matcher, TermState, Unit};

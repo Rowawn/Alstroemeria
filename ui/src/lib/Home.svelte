@@ -8,6 +8,7 @@
   import type { ScreenPlaces } from "./ext/places";
   import { openPlace } from "./ext/screens.svelte";
   import Icon from "./Icon.svelte";
+  import KnownWords from "./KnownWords.svelte";
   import { kindOf } from "./kinds";
   import { caption, share, size, where } from "./library";
   import { options } from "./options.svelte";
@@ -15,6 +16,7 @@
   import { applyQuiet, readMuted, type Muted } from "./quiet";
   import { route } from "./route.svelte";
   import { sync } from "./sync.svelte";
+  import { FEW_WORDS } from "./setup.svelte";
   import Tile from "./Tile.svelte";
   import Week from "./Week.svelte";
 
@@ -116,6 +118,21 @@
   }
   const setLength = (n: plans.Length) => n !== plan!.minutes && keep(plans.makePlan(o!, cards, n, can, plan!));
 
+  // The setup of known words, offered while the language has few words with a status, until the learner says no.
+  let few = $state(false);
+  let setup = $state(false);
+  const declined = (language: string) => `home.setup.${language}`;
+  $effect(() => {
+    void [sync.tick, changed];
+    const language = id;
+    if (localStorage.getItem(declined(language))) return;
+    api.setupState(language).then((a) => language === id && (few = a.marked < FEW_WORDS)).catch(() => {});
+  });
+  function decline() {
+    localStorage.setItem(declined(id), "1");
+    few = false;
+  }
+
   // Quiet and the sound of Review.
   let muted = $state<Muted | null>(null);
   $effect(() => {
@@ -170,6 +187,17 @@
         <p class="grow">There is nothing in {language.name} yet. Add a text, a book, an article, or audio or video with subtitles.</p>
         <button class="primary" onclick={() => { route.open("library"); adding.open = true; }}>Add something</button>
       {/if}
+    </section>
+  {/if}
+
+  {#if few}
+    <section class="box row offer" aria-labelledby="offer">
+      <div class="grow">
+        <h2 id="offer">Do you know some {language.name} already?</h2>
+        <p class="small muted">Then don’t meet every word as new. A quick check marks the ones you know. It is also in Settings, under Languages.</p>
+      </div>
+      <button onclick={() => (setup = true)}>Set up known words</button>
+      <button class="quiet" onclick={decline}>Not now</button>
     </section>
   {/if}
 
@@ -244,6 +272,7 @@
 
   {#if plan}<Week seconds={o.week} day={o.day} />{/if}
 {/if}
+{#if setup}<KnownWords {language} onClose={() => (setup = false)} />{/if}
 
 <style>
   h1 {
@@ -292,6 +321,16 @@
   .box p {
     margin: 0;
     min-width: 12rem;
+  }
+  .offer {
+    margin-top: var(--sp-5);
+  }
+  .offer .grow {
+    min-width: min(100%, 20rem);
+  }
+  .offer h2 {
+    margin: 0;
+    font-size: var(--t-m);
   }
   .today {
     margin-top: var(--sp-5);

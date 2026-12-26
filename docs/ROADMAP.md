@@ -673,6 +673,8 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
    active language; one Transcription screen that includes Whisper; deleting and renaming library items; reading position saved and
    synced; sync failures that retry or say what to do.
 4. **Setup:** the quick check and the sweep over a word frequency list, with preview and undo; paste or import a word list.
+   Built (SPEC §3.4), except the frequency list itself: the `es-words` package in `crates/alst-text/langdata.json` is a placeholder until
+   its licence is settled (§17.3). Until then the check works with a list file the user picks.
 5. **Podcast timing:** "This line starts now" shifts that cue and every later one.
 
 Rules for this milestone:

@@ -75,7 +75,7 @@ export interface CoreEvent {
   id: string;
   /** Unix ms. */
   ts: number;
-  /** `term.status`, `term.lookup`, `part.read`, or `<extension-id>/<type>`. */
+  /** `term.status`, `terms.marked` and `terms.unmarked` (many words at once), `term.lookup`, `part.read`, or `<extension-id>/<type>`. */
   type: string;
   language: string | null;
   subjectType: string | null;

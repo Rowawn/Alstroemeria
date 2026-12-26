@@ -21,6 +21,7 @@ mod native;
 mod media;
 mod langdata;
 mod pack;
+mod setup;
 mod sync;
 mod update;
 
@@ -53,6 +54,8 @@ pub(crate) struct AppState {
     /// Loaded native extension libraries (SPEC §18.1) and their calls in flight.
     natives: alst_ext::native::Natives,
     native_jobs: Mutex<native::Jobs>,
+    /// Frequency lists in use, by language (SPEC §3.4).
+    word_lists: Mutex<HashMap<String, setup::Loaded>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -544,7 +547,7 @@ fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, m
     store.emit_event("part.read", Some(&work.language), Some(("part", &part_id)), &payload).map_err(err)?;
     // Which known concepts the part exposed the reader to (SPEC §11.6); no effect on scheduling.
     alst_srs::concept::emit_exposure(&mut store, &part_id, &alst_ext::srs_api::LangSeg(Some(&lang))).map_err(err)?;
-    let created = if mark_known && !unknown.is_empty() { Some(store.mark_new_terms(&work.language, &unknown, 99).map_err(err)?) } else { None };
+    let created = if mark_known && !unknown.is_empty() { Some(store.mark_new_terms(&work.language, &unknown, 99, alst_core::MarkLog::EachWord).map_err(err)?) } else { None };
     store.finish_position(&part_id).map_err(err)?;
     state.forward_events(&app, &store);
     Ok(Finished { marked: created.map_or(0, |c| c.count), undo: created.map(|c| c.stamp.to_string()) })
@@ -791,6 +794,7 @@ pub fn run() {
                 pending_pack: Mutex::new(None),
                 natives,
                 native_jobs: Mutex::new(native::Jobs::default()),
+                word_lists: Mutex::default(),
             });
             // Windows and Linux pass the file to open on the command line (macOS sends `RunEvent::Opened`).
             #[cfg(desktop)]
@@ -846,6 +850,17 @@ pub fn run() {
             save_term,
             finish_part,
             undo_finish,
+            setup::setup_state,
+            setup::setup_list,
+            setup::setup_keep_list,
+            setup::setup_forget_list,
+            setup::setup_read_text,
+            setup::setup_questions,
+            setup::setup_estimate,
+            setup::setup_page,
+            setup::setup_preview,
+            setup::setup_save,
+            setup::setup_undo,
             import_dictionary,
             list_dictionaries,
             delete_dictionary,
