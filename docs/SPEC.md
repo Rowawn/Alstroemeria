@@ -166,8 +166,11 @@ Home offers it while the active language has fewer than 200 words with a status 
 Settings → Languages always has it. State: `ui/src/lib/setup.svelte.ts`, kept until the app closes, so closing the window loses
 nothing. Commands: `src-tauri/src/setup.rs`. Logic: `alst_text::{vocab, wordlist}`, `Store::mark_new_terms`.
 
-- **Frequency list** (`wordlist::read_frequency`): text lines with a word and a count, in any order (tabs, commas, a rank in front and
-  headings are fine; without counts, the order counts). It lists forms, not dictionary forms, since each form has its own status
+- **Frequency list** (`wordlist::read_frequency`): text lines with a word and a count, in any order, or a table (tabs, semicolons, commas) with
+  more columns; without numbers, the order counts. One column decides for the whole file (`table::order`): one named count or frequency, else one the file
+  is sorted by from high to low, else the only one there is. Line numbers, ranks and shares that add up are no counts; with nothing but a rank, the lowest is
+  the most common. "1.234" is a thousand unless other numbers of its column show that the dot or comma is a decimal mark. If the columns contradict
+  each other or could mean either, the list is refused with that reason, since a wrong order would mark rare words as known. It lists forms, not dictionary forms, since each form has its own status
   (ADR 0001). Cleaning keeps entries that are one word by the language's own tokenizer, and drops single letters beyond the 100 most
   common words, three equal letters in a row, words written only with a capital in a list that has both, and repeats by term key
   (counts added up). If the installed dictionaries have at least 70% of the 1,000 most common words, words they lack, or have only

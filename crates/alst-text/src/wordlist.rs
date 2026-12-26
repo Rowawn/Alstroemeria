@@ -2,6 +2,7 @@
 //! words to mark as known.
 
 use crate::LanguageDef;
+use crate::table::{Order, is_number, order, records};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -68,46 +69,89 @@ fn drawn_out(word: &str) -> bool {
     c.windows(3).any(|w| w[0] == w[1] && w[1] == w[2])
 }
 
-fn number(s: &str) -> Option<u64> {
-    s.replace(['.', ',', '_'], "").parse().ok()
+/// A line of a frequency list: its word, and the value that says how common that is.
+type Ranked = (String, Option<f64>);
+
+/// Split a frequency list into its lines, most common first, and whether it has counts.
+fn ranked(text: &str) -> crate::Result<(Vec<Ranked>, bool)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let most = |f: &dyn Fn(&str) -> bool| lines.iter().filter(|l| f(l)).count() * 2 > lines.len();
+    // A comma between digits belongs to the number: `casa 1,234`.
+    let by_word = |c: Option<char>| c.is_some_and(|c| c == '"' || c.is_alphabetic());
+    let divides = |l: &str| l.match_indices(',').any(|(i, _)| by_word(l[..i].trim_end().chars().next_back()) || by_word(l[i + 1..].trim_start().chars().next()));
+    let delimiter = if most(&|l| l.contains('\t')) {
+        Some('\t')
+    } else if most(&|l| l.contains(';')) {
+        Some(';')
+    } else {
+        most(&divides).then_some(',')
+    };
+    let mut rows: Vec<Vec<String>> = match delimiter {
+        Some(d) => records(text, d).into_iter().map(|r| r.iter().map(|c| c.trim().to_string()).collect()).collect(),
+        None => lines.iter().map(|l| l.split_whitespace().map(|c| c.trim_matches(['"', ',', ';']).to_string()).filter(|c| !c.is_empty()).collect()).collect(),
+    };
+    let mut widths: HashMap<usize, usize> = HashMap::new();
+    for r in &rows {
+        *widths.entry(r.len()).or_default() += 1;
+    }
+    let width = widths.into_iter().max_by_key(|w| (w.1, w.0)).map_or(0, |w| w.0);
+
+    let known = |r: &[String]| WORD_HEADINGS.iter().find_map(|h| r.iter().position(|c| c.to_lowercase() == *h));
+    let numbered = |r: &[String]| r.iter().any(|c| is_number(c));
+    let headed = rows.first().is_some_and(|r| !numbered(r) && (known(r).is_some() || (rows.len() > 1 && rows.iter().filter(|r| numbered(r)).count() * 2 > rows.len())));
+    let heading = if headed { rows.remove(0) } else { vec![] };
+    let mostly_words = |i: usize| rows.iter().filter(|r| r.len() == width && !is_number(&r[i])).count() * 2 > rows.iter().filter(|r| r.len() == width).count();
+    let at = known(&heading).filter(|i| *i < width).or_else(|| (0..width).find(|i| mostly_words(*i))).unwrap_or(0);
+
+    // In a line with more or fewer cells than the others, the word is the first that is no number.
+    let word_at = |r: &[String]| if r.len() == width { Some(at) } else { r.iter().position(|c| !is_number(c)) };
+    let cell = |r: &[String], i: usize| -> Option<usize> {
+        // Between spaces, it is the word that has a part too many.
+        let i = if delimiter.is_none() && i > at { (i + r.len()).checked_sub(width)? } else { i };
+        (i < r.len() && word_at(r) != Some(i)).then_some(i)
+    };
+    let columns: Vec<_> = (0..width)
+        .filter(|i| *i != at)
+        .map(|i| (rows.iter().map(|r| cell(r, i).map(|i| r[i].as_str())).collect(), heading.get(i).map(String::as_str)))
+        .collect();
+    let order = order(&columns).ok_or_else(|| {
+        crate::Error::Import(
+            "the app can't tell which words of this list are the most common, because its numbers can be read in more than one way: use a list with one word per line and how often it occurs, or give the column of counts the heading \"count\"".into(),
+        )
+    })?;
+    let words = rows.iter().map(|r| word_at(r).map(|i| r[i].clone()).unwrap_or_default());
+    let with = |values: Vec<Option<f64>>| words.clone().zip(values).filter(|r| r.1.is_some()).collect::<Vec<Ranked>>();
+    Ok(match order {
+        Order::Lines => (words.map(|w| (w, None)).collect(), false),
+        Order::Highest(values) => {
+            let mut raw = with(values);
+            raw.sort_by(|a, b| b.1.unwrap_or(0.0).total_cmp(&a.1.unwrap_or(0.0)));
+            (raw, true)
+        }
+        Order::Lowest(values) => {
+            let mut raw = with(values);
+            raw.sort_by(|a, b| a.1.unwrap_or(0.0).total_cmp(&b.1.unwrap_or(0.0)));
+            (raw, false)
+        }
+    })
 }
 
-/// A list of `word count` lines (also with tabs, commas or a rank in front; without counts, in order of frequency), cleaned.
-/// Fails if hardly anything is left, as when the file is something else.
+/// A frequency list, cleaned: `word count` lines, or a table with a word and a count, share or rank in each line, in any order; without
+/// numbers, the most common word is first. Fails if the numbers can mean several things, or if hardly anything is left, as when the
+/// file is something else.
 pub fn read_frequency(text: &str, lang: &LanguageDef) -> crate::Result<FrequencyList> {
-    let mut raw: Vec<(&str, Option<u64>)> = vec![];
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let parts = line.split(|c: char| c.is_whitespace() || c == ',' || c == ';').map(|p| p.trim_matches('"')).filter(|p| !p.is_empty());
-        let (mut word, mut count) = (None, None);
-        for p in parts {
-            match number(p) {
-                Some(n) => count = Some(n),
-                None if word.is_none() => word = Some(p),
-                None => {}
-            }
-        }
-        raw.push((word.unwrap_or(""), count));
-    }
-    let counted = raw.iter().filter(|r| r.1.is_some()).count() * 2 > raw.len();
-    if counted {
-        raw.retain(|r| r.1.is_some()); // a line of headings
-        raw.sort_by_key(|r| std::cmp::Reverse(r.1));
-    }
+    let (raw, counted) = ranked(text.trim_start_matches('\u{feff}'))?;
 
     let capital = |w: &str| w.chars().next().is_some_and(char::is_uppercase);
     // Names can be told by their capital only where ordinary words have none: in a list with both, that isn't of a language
     // that writes all nouns so.
-    let capitals = raw.iter().take(5000).filter(|r| capital(r.0)).count();
+    let capitals = raw.iter().take(5000).filter(|r| capital(&r.0)).count();
     let cased = capitals > 0 && capitals * 5 < raw.len().min(5000);
-    let lower: HashSet<&str> = if cased { raw.iter().map(|r| r.0).filter(|w| !capital(w)).collect() } else { HashSet::new() };
+    let lower: HashSet<&str> = if cased { raw.iter().map(|r| r.0.as_str()).filter(|w| !capital(w)).collect() } else { HashSet::new() };
 
     let mut list = FrequencyList::default();
-    let mut seen: HashMap<String, (usize, u64)> = HashMap::new();
-    let mut counts: Vec<u64> = vec![];
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut counts: Vec<f64> = vec![];
     for (i, (word, count)) in raw.iter().enumerate() {
         if list.words.len() >= MAX_LISTED {
             break;
@@ -123,20 +167,20 @@ pub fn read_frequency(text: &str, lang: &LanguageDef) -> crate::Result<Frequency
             list.dropped.names += 1;
             continue;
         }
-        if let Some((at, _)) = seen.get(&w.key) {
-            counts[*at] += count.unwrap_or(0);
+        if let Some(at) = seen.get(&w.key) {
+            counts[*at] += count.unwrap_or(0.0);
             list.dropped.repeated += 1;
             continue;
         }
-        seen.insert(w.key.clone(), (list.words.len(), 0));
-        counts.push(count.unwrap_or(0));
+        seen.insert(w.key.clone(), list.words.len());
+        counts.push(count.unwrap_or(0.0));
         // As in the middle of a sentence; the names are gone already.
         let text = if cased && capital(&w.text) { w.text.to_lowercase() } else { w.text };
         list.words.push(Listed { text, ..w });
     }
     if counted {
         let mut order: Vec<usize> = (0..counts.len()).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(counts[i]));
+        order.sort_by(|&a, &b| counts[b].total_cmp(&counts[a]));
         list.words = order.into_iter().map(|i| list.words[i].clone()).collect();
     }
     match list.words.len() {
@@ -217,49 +261,27 @@ pub mod own {
 
 const WORD_HEADINGS: &[&str] = &["word", "words", "term", "expression", "text", "vocab", "vocabulary", "phrase", "front", "palabra", "término", "lemma", "form", "単語", "단어"];
 
-/// Split a line of CSV; quotes may hold the delimiter and doubled quotes.
-fn fields(line: &str, delimiter: char) -> Vec<String> {
-    let (mut out, mut now, mut quoted) = (vec![], String::new(), false);
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                now.push('"');
-                chars.next();
-            }
-            '"' if quoted || now.trim().is_empty() => quoted = !quoted,
-            c if c == delimiter && !quoted => out.push(std::mem::take(&mut now)),
-            c => now.push(c),
-        }
-    }
-    out.push(now);
-    out
-}
-
 /// Words to mark, from pasted text or a file: one per line, or a table (tabs, commas, semicolons) with a column of words, by its
 /// heading or else the first. A single line of words separated by commas works too.
 pub fn read_words(text: &str, lang: &LanguageDef) -> WordList {
-    let lines: Vec<&str> = text
-        .trim_start_matches('\u{feff}')
-        .split(['\n', '\r'])
-        .map(str::trim_end)
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .collect();
+    let text = text.trim_start_matches('\u{feff}');
     let heading = |f: &str| WORD_HEADINGS.contains(&f.trim().to_lowercase().as_str());
-    let most = |d: char| lines.iter().filter(|l| l.contains(d)).count() * 5 >= lines.len() * 4;
-    let delimiter = ['\t', ';', ','].into_iter().find(|d| {
-        lines.first().is_some_and(|l| l.contains(*d) && fields(l, *d).iter().any(|f| heading(f))) || (!lines.is_empty() && most(*d))
+    let table = ['\t', ';', ','].into_iter().map(|d| records(text, d)).find(|rows| {
+        rows.first().is_some_and(|r| r.len() > 1 && r.iter().any(|f| heading(f))) || (!rows.is_empty() && rows.iter().filter(|r| r.len() > 1).count() * 5 >= rows.len() * 4)
     });
-    let mut entries: Vec<String> = match delimiter {
-        Some(d) if lines.len() == 1 => fields(lines[0], d),
-        Some(d) => {
-            let head = fields(lines[0], d);
-            let column = head.iter().position(|f| heading(f));
-            lines.iter().skip(usize::from(column.is_some())).map(|l| fields(l, d).into_iter().nth(column.unwrap_or(0)).unwrap_or_default()).collect()
+    let is_table = table.is_some();
+    let mut entries: Vec<String> = match table {
+        Some(rows) if rows.len() == 1 => rows.into_iter().flatten().collect(),
+        Some(rows) => {
+            let named = rows[0].iter().position(|f| heading(f));
+            // A first column of numbers counts the rows.
+            let numbers = |i: usize| rows.iter().filter(|r| r.get(i).is_some_and(|c| is_number(c))).count() * 2 > rows.len();
+            let column = named.or_else(|| (0..rows[0].len()).find(|i| !numbers(*i))).unwrap_or(0);
+            rows.into_iter().skip(usize::from(named.is_some())).map(|r| r.into_iter().nth(column).unwrap_or_default()).collect()
         }
-        None => lines.iter().map(|l| l.trim().trim_matches('"').to_string()).collect(),
+        None => text.split(['\n', '\r']).filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(|l| l.trim().trim_matches('"').to_string()).collect(),
     };
-    if delimiter.is_none() && entries.len() > 1 && heading(&entries[0]) {
+    if !is_table && entries.len() > 1 && heading(&entries[0]) {
         entries.remove(0);
     }
 
@@ -267,7 +289,7 @@ pub fn read_words(text: &str, lang: &LanguageDef) -> WordList {
     let mut seen = HashSet::new();
     for e in &entries {
         // A frequency list works here too: leave its numbers out.
-        let words: Vec<&str> = e.split_whitespace().filter(|w| number(w).is_none()).collect();
+        let words: Vec<&str> = e.split_whitespace().filter(|w| !is_number(w)).collect();
         let term = words.join(" ");
         let term = term.trim_matches(|c: char| !c.is_alphanumeric());
         match lang.term_info(term).filter(|t| t.word_count <= MAX_TERM_WORDS) {
@@ -356,6 +378,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_column_that_says_how_common_a_word_is() {
+        let es = spanish();
+        let forms = many_forms();
+        let n = forms.len();
+        let zipf = |i: usize| 5_000_000 / (i + 1);
+        // `keep` lists the ranks in the order they have in the file.
+        let file = |keep: &[usize], f: &dyn Fn(usize, usize, &str) -> String| keep.iter().enumerate().map(|(line, &i)| f(line, i, &forms[i])).collect::<Vec<_>>().join("\n");
+        let sorted: Vec<usize> = (0..n).collect();
+        let mut alphabet = sorted.clone();
+        alphabet.sort_by_key(|i| &forms[*i]);
+        let grouped = |mut v: usize, sep: &str| {
+            let mut out = String::new();
+            while v >= 1000 {
+                out = format!("{sep}{:03}{out}", v % 1000);
+                v /= 1000;
+            }
+            format!("{v}{out}")
+        };
+        let sum = |i: usize| 100.0 - 95.0 / (i as f64 + 1.0).sqrt();
+        let cases: [(&str, String); 24] = [
+            ("rank with a dot", file(&sorted, &|_, i, w| format!("{}. {w}", i + 1))),
+            ("rank after the word", file(&sorted, &|_, i, w| format!("{w} {}", i + 1))),
+            ("rank from 0", file(&sorted, &|_, i, w| format!("{i},{w}"))),
+            ("only a rank, by the alphabet", file(&alphabet, &|_, i, w| format!("{w}\t{}", i + 1))),
+            ("rank, count, running share", file(&sorted, &|_, i, w| format!("{},{w},{},{:.2}%", i + 1, zipf(i), sum(i)))),
+            ("the same, headings, no sign", format!("rank,word,count,cum%\n{}", file(&sorted, &|_, i, w| format!("{},{w},{},{:.2}", i + 1, zipf(i), sum(i))))),
+            ("rank and running share", file(&sorted, &|_, i, w| format!("{};{w};{:.4}", i + 1, sum(i)))),
+            ("rank, part of speech, count", format!("rank\tlemma\tPoS\tfreq\n{}", file(&sorted, &|_, i, w| format!("{}\t{w}\tv\t{}", i + 1, zipf(i))))),
+            ("share", file(&sorted, &|_, i, w| format!("{w} {:.6}%", 100.0 / (i + 2) as f64))),
+            ("per million, decimal point", file(&alphabet, &|_, i, w| format!("{w} {:.3}", 60_000.0 / (i + 1) as f64))),
+            ("per million, decimal comma", file(&alphabet, &|_, i, w| format!("{w};{:.3}", 60_000.0 / (i + 1) as f64).replace('.', ","))),
+            ("per million, scientific", file(&alphabet, &|_, i, w| format!("{w}\t{:e}", 0.05 / (i + 1) as f64))),
+            ("thousands with commas", file(&alphabet, &|_, i, w| format!("{w} {}", grouped(zipf(i), ",")))),
+            ("thousands with dots", file(&alphabet, &|_, i, w| format!("{w}\t{}", grouped(zipf(i), ".")))),
+            ("thousands and decimals", file(&alphabet, &|_, i, w| format!("{w};{},{:02}", grouped(zipf(i), "."), i % 90))),
+            ("thousands in quotes", file(&alphabet, &|_, i, w| format!("\"{w}\",\"{}\"", grouped(zipf(i), ",")))),
+            ("count, by the alphabet", file(&alphabet, &|_, i, w| format!("{w} {}", zipf(i)))),
+            ("count before the word", file(&alphabet, &|_, i, w| format!("{:>9} {w}", zipf(i)))),
+            ("numbered lines, by the alphabet", file(&alphabet, &|line, i, w| format!("{},{w},{}", line + 1, zipf(i)))),
+            ("rank and count, by the alphabet", file(&alphabet, &|_, i, w| format!("{},{w},{}", i + 1, zipf(i)))),
+            ("two counts, by the alphabet", file(&alphabet, &|_, i, w| format!("{w}\t{}\t{:.2}", zipf(i), zipf(i) as f64 / 90.0))),
+            ("a named count among others", format!("word,length,count\n{}", file(&alphabet, &|_, i, w| format!("{w},{},{}", w.len(), zipf(i))))),
+            ("a named rank among others", format!("Rank,Word,Length\n{}", file(&sorted, &|_, i, w| format!("{},{w},{}", i + 1, w.len())))),
+            ("words only, with a heading", format!("word\n{}", file(&sorted, &|_, _, w| w.to_string()))),
+        ];
+        let mut right = vec![];
+        for (what, text) in &cases {
+            let list = read_frequency(text, &es).unwrap_or_else(|e| panic!("{what}: {e}"));
+            right.push((*what, list.words.len(), texts(&list.words)[..200] == forms.iter().map(String::as_str).collect::<Vec<_>>()[..200]));
+        }
+        assert_eq!(right, cases.iter().map(|c| (c.0, n, true)).collect::<Vec<_>>());
+
+        // From the rarest word on, many share a count.
+        let rarest: String = (0..n).rev().map(|i| format!("{} {}\n", forms[i], 1 + 2000 / (i + 1))).collect();
+        assert_eq!(texts(&read_frequency(&rarest, &es).unwrap().words)[..3], [&forms[0], &forms[1], &forms[2]]);
+
+        // What can't be told isn't guessed.
+        for (what, text) in [
+            ("a rank and a length", file(&sorted, &|_, i, w| format!("{},{w},{}", i + 1, w.len()))),
+            ("two that contradict each other", file(&alphabet, &|_, i, w| format!("{w} {} {}", zipf(i), zipf(n - i)))),
+            ("numbers that grow", file(&sorted, &|_, i, w| format!("{w} {}", 1000 + 37 * i))),
+        ] {
+            let error = read_frequency(&text, &es).map(|l| l.words[0].text.clone()).expect_err(what).to_string();
+            assert!(error.contains("more than one way"), "{what}: {error}");
+        }
+    }
+
+    #[test]
     fn words_no_dictionary_has_are_dropped_if_the_dictionaries_are_good() {
         let list = frequency();
         let n = list.words.len();
@@ -418,5 +508,18 @@ pub(crate) mod tests {
         assert_eq!(texts(&read_words("casa\thouse\nperro\tdog\n", &es).words), ["casa", "perro"]);
         assert_eq!(texts(&read_words("casa;house\nperro;dog\n", &es).words), ["casa", "perro"]);
         assert_eq!(texts(&read_words("#separator:tab\ncasa\thouse\n#x\nperro\tdog\n", &es).words), ["casa", "perro"]);
+        assert_eq!(texts(&read_words("1,casa\n2,perro\n", &es).words), ["casa", "perro"]);
+    }
+
+    #[test]
+    fn notes_over_several_lines_are_no_words() {
+        let es = spanish();
+        let list = read_words("word,note\ncasa,\"where one lives\nmesa\n\nsilla, árbol\"\nperro,dog\n", &es);
+        assert_eq!((texts(&list.words), list.skipped), (vec!["casa", "perro"], 0));
+        let list = read_words("casa\t\"a \"\"big\"\" one\r\n# mesa\r\nsilla\"\r\nperro\tdog\r\n", &es);
+        assert_eq!(texts(&list.words), ["casa", "perro"], "no heading, and most lines are inside the quotes");
+        // A quote that is never closed takes nothing with it.
+        assert_eq!(texts(&read_words("casa,\"house\nperro,dog\ngato,cat\n", &es).words), ["casa", "perro", "gato"]);
+        assert_eq!(texts(&read_words("\"casa\nperro\"\ngato\n", &es).words), ["casa", "perro", "gato"]);
     }
 }

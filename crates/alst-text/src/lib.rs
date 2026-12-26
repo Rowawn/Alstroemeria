@@ -10,6 +10,7 @@ pub mod langdata;
 pub mod morph;
 pub mod reader;
 pub mod vocab;
+mod table;
 pub mod wordlist;
 
 pub use lang::{LanguageDef, LookupUrl, TermInfo, TermKey, Token};
