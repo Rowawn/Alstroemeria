@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cueAt, clock, groupUnits, repeatTarget, type Cue } from "./cues";
+import { cueAt, clock, groupUnits, movedMessage, repeatTarget, stepCue, type Cue } from "./cues";
 
 const cues: Cue[] = [
   { start: 1000, end: 2000, a: 0, b: 5 },
@@ -42,5 +42,34 @@ describe("clock", () => {
     expect(clock(0)).toBe("0:00");
     expect(clock(75_900)).toBe("1:15");
     expect(clock(3_725_000)).toBe("1:02:05");
+  });
+});
+
+describe("lines without a time of their own", () => {
+  const squeezed: Cue[] = [{ start: 500, end: 1000, a: 0, b: 1 }, { start: 1000, end: 1000, a: 2, b: 3 }, { start: 1000, end: 1000, a: 4, b: 5 }, { start: 1000, end: 2000, a: 6, b: 7 }];
+  it("are passed by previous and next", () => {
+    expect(stepCue(squeezed, 3, -1)).toBe(0);
+    expect(stepCue(squeezed, 0, 1)).toBe(3);
+    expect(stepCue(squeezed, 3, 1)).toBe(3);
+    expect(stepCue(squeezed, 0, -1)).toBe(0);
+  });
+  it("are never current and never repeat", () => {
+    expect(cueAt(squeezed, 1000)).toBe(3);
+    expect(repeatTarget(squeezed, 1, 1500)).toBeNull();
+  });
+});
+
+describe("movedMessage", () => {
+  const say = (byMs: number, moved: number, here: number, squeezed = 0) => movedMessage({ byMs, moved, squeezed }, here);
+  it("says what moved, how far and which way", () => {
+    expect(say(2500, 12, 12)).toBe("Moved 2.5 s later: this line and the 11 after it.");
+    expect(say(-95_000, 40, 12)).toBe("Moved 1 min 35 s earlier: this line and the 39 after it, in later parts too.");
+    expect(say(60_000, 1, 1)).toBe("Moved 1 min later: this line.");
+    expect(say(-20, 1, 1)).toBe("Moved less than 0.1 s earlier: this line.");
+    expect(say(0, 0, 5)).toBe("This line starts now already.");
+  });
+  it("says when lines before it lost their time", () => {
+    expect(say(-9000, 2, 2, 1)).toMatch(/after it\. The line before it is skipped now\.$/);
+    expect(say(-9000, 2, 2, 3)).toMatch(/The 3 lines before it are skipped now\.$/);
   });
 });

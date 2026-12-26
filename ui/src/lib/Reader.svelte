@@ -3,7 +3,7 @@
   import { createSaver, firstBelow } from "./position";
   import { sync, syncApi } from "./sync.svelte";
   import { api, mediaUrl, type Language, type PartView, type ReadingPosition, type TermView, type Unit } from "./api";
-  import { clock, cueAt, groupUnits, repeatTarget } from "./cues";
+  import { clock, cueAt, groupUnits, movedMessage, repeatTarget, stepCue } from "./cues";
   import { extHost, readerBridge } from "./ext";
   import type { MergedHints } from "./ext/hints";
   import { hintStyle } from "./ext/render";
@@ -132,7 +132,7 @@
       const k = cueAt(cues, ms);
       if (k !== cur) {
         cur = k;
-        const row = playing && textEl?.querySelector(`[data-cue="${k}"]`);
+        const row = playing && !fixing && textEl?.querySelector(`[data-cue="${k}"]`);
         if (row) bringIntoView(row.getBoundingClientRect(), true);
       }
     }
@@ -199,7 +199,7 @@
 
   function step(delta: number) {
     if (!cues) return;
-    seek(Math.min(cues.length - 1, Math.max(0, (cur < 0 ? 0 : cur) + delta)));
+    seek(stepCue(cues, Math.max(cur, 0), delta));
   }
 
   function toggleRepeat() {
@@ -207,7 +207,56 @@
     locked = repeat ? Math.max(cur, 0) : -1;
   }
 
+  // Fixing the times (SPEC §8.6): every line has a "Starts now" button instead of the extensions' ones, and the text doesn't
+  // follow the audio, since the line being heard is not the one marked.
+  let fixing = $state(false);
+  let moving = $state(false);
+  let moveNote = $state("");
+  let pressedAt: number | null = null;
+  const canFix = $derived(!!cues?.length && !!view?.media?.present);
+
+  async function toggleFixing() {
+    fixing = !fixing;
+    moveNote = "";
+    // The buttons change how the lines wrap: what was being read stays in place.
+    const i = playing && cur >= 0 ? cues![cur].a : offsetNow();
+    const top = () => elementOf(findWord(units, Math.max(0, unitAt(i)), 1))?.getBoundingClientRect().top;
+    const was = top();
+    await rendered();
+    const is = top();
+    if (was !== undefined && is !== undefined) window.scrollBy({ top: is - was, behavior: "instant" });
+  }
+
+  async function moved(change: Promise<string>) {
+    moving = true;
+    try {
+      moveNote = await change;
+    } catch (e) {
+      moveNote = String(e);
+    }
+    await load();
+    moving = false;
+    if (closed) return;
+    // Repeat goes on with the line that is heard now, instead of jumping to where another one went.
+    if (repeat && player && cues) locked = Math.max(0, cueAt(cues, player.currentTime * 1000));
+    tick();
+    notePlace();
+  }
+
+  function startsNow(e: MouseEvent, k: number) {
+    e.stopPropagation();
+    // The moment the button went down; a key has only its click.
+    const now = e.detail && pressedAt !== null ? pressedAt : player?.currentTime;
+    pressedAt = null;
+    // Space plays and pauses again, instead of pressing this once more.
+    if (e.detail) (e.currentTarget as HTMLElement).blur();
+    if (moving || now === undefined || !cues) return;
+    const here = cues.length - k;
+    void moved(api.startCueAt(partId, k, cues[k].start, Math.round(now * 1000)).then((c) => movedMessage(c, here)));
+  }
+
   function cueClick(e: MouseEvent, k: number) {
+    if (fixing) return; // beside a button is not a wish to jump
     if ((e.target as Element).closest(".w") || !window.getSelection()?.isCollapsed) return;
     seek(k);
   }
@@ -763,7 +812,8 @@
     const cue = view.timing?.cues.find((c) => start >= c.a && start < Math.max(c.b, c.a + 1));
     return {
       sentence: { text, start, end },
-      cue: cue && view.media ? { start: cue.start, end: cue.end, mediaHash: view.media.hash } : undefined,
+      // A line without a time of its own (SPEC §8.6) has no sound to give.
+      cue: cue && cue.end > cue.start && view.media ? { start: cue.start, end: cue.end, mediaHash: view.media.hash } : undefined,
     };
   }
 
@@ -821,6 +871,7 @@
     label="More"
     items={[
       ...panels.map(({ ext, panel }) => ({ label: panel.title, checked: showsPanel(ext, panel.id), run: () => togglePanel(ext, panel.id) })),
+      ...(canFix ? [{ label: "Fix timing", checked: fixing, run: () => void toggleFixing() }] : []),
       { label: "Commands", detail: "Ctrl/Cmd+K", run: () => palette.toggle() },
       { label: "Keyboard shortcuts", detail: "?", run: () => (help = true) },
     ]}
@@ -926,6 +977,7 @@
               <select aria-label="Speed" title="Speed" bind:value={rate}>
                 {#each [0.5, 0.75, 1, 1.25, 1.5] as r}<option value={r}>{r}×</option>{/each}
               </select>
+              {#if canFix}<button class="small fix" aria-pressed={fixing} title="When the text and the audio don't match" onclick={toggleFixing}>Fix timing</button>{/if}
               {#if !view.media.video}<span class="phone small muted time">{clock(at * 1000)}</span>{/if}
             </div>
             {#if !view.media.video}
@@ -943,6 +995,13 @@
               />
             {/if}
             {#if playError}<p class="error">{playError}</p>{/if}
+            {#if fixing}
+              <div class="fixing small">
+                <span role="status">{moveNote || "When you hear a line begin, press “Starts now” on it. That line and all after it move; the ones before stay."}</span>
+                {#if view.timingUndo}<button disabled={moving} onclick={() => moved(api.undoTiming(partId).then(() => "Undone."))}>Undo</button>{/if}
+                <button onclick={toggleFixing}>Done</button>
+              </div>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -980,9 +1039,14 @@
             <div class="cue" class:cur={k === cur} data-cue={k} onclick={(e) => cueClick(e, k)}>
               <button class="cue-play" aria-label={`Play from ${clock(c.start)}`} onclick={() => seek(k)}>▶ {clock(c.start)}</button>
               <span class="ctext">{#each groups[k] as i}{@render unitView(units[i], i)}{/each}</span>
-              {#each cueActions as { ext, a } (ext.id + a.id)}
-                <button class="cue-action" onclick={(e) => (e.stopPropagation(), runCueAction(ext, a.command, k))}>{a.title}</button>
-              {/each}
+              {#if fixing}
+                <button class="cue-now" aria-disabled={moving} onpointerdown={() => (pressedAt = player?.currentTime ?? null)} onclick={(e) => startsNow(e, k)}>Starts now</button>
+              {:else}
+                {#each cueActions as { ext, a } (ext.id + a.id)}
+                  <button class="cue-action" onclick={(e) => (e.stopPropagation(), runCueAction(ext, a.command, k))}>{a.title}</button>
+                {/each}
+                {#if k === cur && canFix}<button class="cue-action fix-here" onclick={(e) => (e.stopPropagation(), void toggleFixing())}>Fix timing</button>{/if}
+              {/if}
             </div>
           {/each}
         {:else}
@@ -1167,8 +1231,11 @@
   .film:has(.error) video {
     flex-basis: 100%;
   }
+  .film {
+    --beside: 116px;
+  }
   .film .controls {
-    flex: 0 0 116px;
+    flex: 0 0 var(--beside);
     flex-wrap: wrap;
     justify-content: center;
   }
@@ -1185,8 +1252,30 @@
     padding: 0 var(--sp-1);
   }
   .phone,
-  .uncued {
+  .uncued,
+  .fix-here {
     display: none;
+  }
+  .fixing {
+    display: flex;
+    flex: 1 0 100%;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .fixing span {
+    flex: 1;
+  }
+  .film:has(.fixing) {
+    flex-wrap: wrap;
+  }
+  .film:has(.fixing) video {
+    flex-basis: calc(100% - var(--beside) - var(--sp-3));
+  }
+  .cue-now {
+    flex: none;
+    min-height: 32px;
+    padding: 0 var(--sp-2);
+    font-size: var(--t-xs);
   }
   .text.cued {
     white-space: normal;
@@ -1240,6 +1329,26 @@
     }
     .cue-play {
       margin-left: calc(-1 * var(--sp-2));
+    }
+    .fix {
+      display: none;
+    }
+    .fix-here {
+      display: block;
+      margin-left: auto;
+    }
+    .fixing {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: var(--sp-1) var(--sp-2);
+    }
+    .fixing span {
+      flex-basis: 100%;
+    }
+    .cue-now {
+      min-height: 44px;
+      margin-left: auto;
+      padding: 0 var(--sp-3);
     }
     /* Taller to the finger than to the eye. */
     .cue-play::after,
@@ -1408,8 +1517,8 @@
     .film video {
       max-height: 96px;
     }
-    .film .controls {
-      flex: 0 0 140px;
+    .film {
+      --beside: 140px;
     }
     .layout {
       --word-h: calc((100dvh - var(--keyboard, 0px)) * 0.54);

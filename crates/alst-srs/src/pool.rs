@@ -358,13 +358,13 @@ fn ranked(store: &Store, concept_id: &str) -> Result<Vec<(Example, f64)>> {
     Ok(out)
 }
 
-/// The cue (start, end ms) whose text range holds the UTF-16 offset.
+/// The cue (start, end ms) whose text range holds the UTF-16 offset. None for a line without a time of its own (SPEC §8.6).
 pub fn cue_at(timing: &str, offset: usize) -> Option<(i64, i64)> {
     let v: serde_json::Value = serde_json::from_str(timing).ok()?;
     v["cues"].as_array()?.iter().find_map(|c| {
         let (a, b) = (c["a"].as_u64()? as usize, c["b"].as_u64()? as usize);
         (offset >= a && offset < b.max(a + 1)).then(|| (c["start"].as_i64().unwrap_or(0), c["end"].as_i64().unwrap_or(0)))
-    })
+    }).filter(|(start, end)| end > start)
 }
 
 /// The example for a concept card now: the candidate shown least recently (ties: highest rank). None when the
@@ -421,4 +421,15 @@ pub fn refresh_language(store: &mut Store, language: &str, seg: &dyn Segmenter) 
     let n = refresh(store, &ids, seg)?;
     store.local_conn().execute("INSERT INTO local_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, sig])?;
     Ok(Some(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cue_at;
+
+    #[test]
+    fn a_line_without_a_time_of_its_own_gives_no_clip() {
+        let timing = r#"{"v":1,"cues":[{"start":900,"end":900,"a":0,"b":3},{"start":900,"end":1500,"a":4,"b":7}]}"#;
+        assert_eq!((cue_at(timing, 1), cue_at(timing, 5)), (None, Some((900, 1500))));
+    }
 }

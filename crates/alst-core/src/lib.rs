@@ -7,9 +7,11 @@ mod rekey;
 pub mod srs;
 pub mod store;
 pub mod sync;
+pub mod timing;
 pub mod update;
 
 pub use store::{MarkLog, MarkedBatch, NewWord, DictionaryRow, EventRow, ExtPackageRow, ExtStateRow, LibraryPart, LibraryPartInfo, LibraryWork, MediaRow, NewPart, NewWork, PackRow, Part, PartInfo, Place, ReadingPosition, RecordingRow, STATUSES, SeedCounts, SeedTerm, Store, Term, TermPatch, TermRef, TermStateRow, TranscriptPart, Work, WorkDeletion, WorkPack};
+pub use timing::TimingChange;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

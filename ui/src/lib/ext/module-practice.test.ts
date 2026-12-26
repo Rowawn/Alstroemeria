@@ -101,6 +101,10 @@ describe("minimal pairs", () => {
     expect(lib.recordingsToDelete(list, "c1", 3)).toEqual(["1"]);
     expect(lib.recordingsToDelete(list, "c1", 1)).toEqual(["3", "2", "1"]);
     expect(lib.recordingsToDelete(list, "c1", 0)).toEqual(["5", "3", "2", "1"]);
+    // Its times were corrected in the reader: the same line by its place in the text.
+    const at = (id: string, cueKey: string, partId: string, a: number) => ({ id, source: { cueKey, partId, cue: { start: 0, end: 1, a } } });
+    const moved = [at("4", "p:900", "p", 7), at("3", "p:100", "p", 7), at("2", "p:900", "p", 8), at("1", "q:100", "q", 7)];
+    expect(lib.recordingsToDelete(moved, "p:100", 1, { partId: "p", a: 7 })).toEqual(["3"]);
   });
 });
 

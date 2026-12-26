@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { Timing } from "./cues";
+import type { Timing, TimingChange } from "./cues";
 import type { ExtInfo, ExtensionList, PackageInfo, ResolvedView, Token, UnitLike } from "./ext/types";
 
 export type LookupUrl = { name: string; url: string };
@@ -139,6 +139,8 @@ export type PartView = {
   tokens: Token[];
   media: MediaView | null;
   timing: Timing | null;
+  /** A change made here to the times of this file can be undone. */
+  timingUndo: boolean;
   /** Where the learner is in this work, in this part or another. */
   position: ReadingPosition | null;
 };
@@ -388,6 +390,9 @@ export const api = {
     return log;
   },
   partView: (partId: string) => placeSaved.then(() => invoke<PartView>("get_part_view", { partId })),
+  /** "This line starts now": it and every later line of the file move. `seenStart`: where the text shows the line. */
+  startCueAt: (partId: string, cue: number, seenStart: number, now: number) => invoke<TimingChange>("start_cue_at", { partId, cue, seenStart, now }),
+  undoTiming: (partId: string) => invoke<void>("undo_timing", { partId }),
   openTerm: (language: string, text: string, logLookup: boolean) =>
     invoke<TermView>("open_term", { language, text, logLookup }),
   /** Fields left out of `patch`, and parents not named, stay as they are. */

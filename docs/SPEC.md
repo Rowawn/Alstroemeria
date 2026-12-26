@@ -853,7 +853,7 @@ A parser (`alst-text::cues`) handles SRT, WebVTT (incl. `NOTE`/`STYLE`, settings
 lines of rolling auto-captions) and LRC (`ti`/`ar`/`offset` tags, several stamps per line, enhanced word tags dropped; a cue ends
 where the next starts). Files are decoded as UTF-8/UTF-16 (BOM), else windows-1252. Files are split into parts of about 5000
 characters at cue boundaries; part titles show the time range. A part without `timing` but with `media_hash` (a transcript with no
-times) shows the player and plain text.
+times) shows the player and plain text. The learner can correct the times (§8.6).
 
 ### 8.3 Cue-synced reader
 
@@ -913,6 +913,30 @@ the other dictionaries collapsed. At 760 px or narrower it is a sheet of one col
   panel takes the word window's place: the one opened last is in front, and closing it shows the other.
 - **Long parts.** The text is `$state.raw`, and the selection is marked on its own elements by an effect, so opening a word costs the same
   few milliseconds in any part.
+
+### 8.6 Correcting the times (M12)
+
+When text and audio don't match, the learner turns on **Fix timing** (beside the player; on a phone on the line being played; also in the "…"
+menu). Every line then has a "Starts now" button, and the text doesn't scroll after the audio, because the line heard is not the one
+marked. The moment counts when the button goes down, playing or paused; playback goes on from where it is.
+Code: `alst-core::timing` (`Store::start_cue_at`, `undo_timing`), commands of the same names.
+
+- **What moves.** The line starts at the moment; it and every later line of the same file *in the same work* move by the same amount, in later parts
+  too. Earlier lines stay, but nothing overlaps: the line before ends by that moment, and earlier lines that would start after it get
+  `start = end =` that moment (a transcript with an advertisement that the audio doesn't have). Such a line has **no time of its own**:
+  previous, next and repeat pass it, and it gives no clip to a card. No time is negative. A part title that is the part's time range follows.
+- **Two devices.** The corrected times are written into `parts.timing`, for *every* part of the file, also those that stay the same, with their `idx`,
+  title, text, word count and `media_hash`, all with one clock. So of two corrections made apart the later one wins in all parts, instead of a
+  file that is moved one way in some parts and another way in the rest; the earlier one is lost and has to be made again. Adding up both was
+  rejected: the same fault corrected on the phone and on the computer would move the text twice. Writing the text too keeps times and text of one transcript
+  together when the other device has transcribed the file again (§18.3). `deleted` is not written, so replaced parts stay gone.
+- **Undo** goes back step by step (the last 20, until the app closes) on the device that made the change, and only while the times are exactly as
+  that change left them. After a sync brought other times, or a new transcript, it is refused and no longer offered. An undo is an
+  ordinary write, so it syncs.
+- A press while the reader shows times that a sync has just replaced is refused (`seen_start`).
+- **Other data.** Cards keep the clip they were made with, and shadowing recordings stay with their line (`source.cue.a`). A concept card's example
+  sentences (§11) read the times when shown, so they follow. The reading place keeps its moment in the file. Another transcript replaces
+  the corrected times. An imported pack item is not updated by a later version of its pack (§10), so nothing overwrites them there.
 
 ## 9. LAN sync (M6)
 
@@ -2111,7 +2135,7 @@ an unrelated one ~0); rhythm = 100 × (½ path straightness + ½ speaking-time r
   existing `AlstAndroid` bridge (simpler than a Tauri plugin; it is the same `TextToSpeech` class). The Android manifest declares the `TTS_SERVICE`
   query that Android 11+ needs. `speak` resolves when the speech ends.
 - `module.practice`: pure logic in `lib.js` (Vitest), the screen in `screen.js`. Options live in the module's storage. Recordings of a cue are
-  tagged `source.cueKey` and pruned to the newest 3 or 1; with "none" the one just made is kept until the user leaves the cue (or the
+  tagged `source.cueKey` (and by the line's place in the text, which stays when its times are corrected, §8.6) and pruned to the newest 3 or 1; with "none" the one just made is kept until the user leaves the cue (or the
   part), then deleted. Minimal-pair data: `extensions/lang-{es,ja,ko}/minimal-pairs.json`, declared by
   `contributes.minimalPairs`; language extensions are data only and may contribute them. Set sizes: es 16/20/17, ja 17/16/12, ko 20/16 pairs.
   The pair lists were written for M11 and have **not been reviewed by native speakers**. The pitch-accent set that needs recorded audio

@@ -343,6 +343,8 @@ struct PartView {
     /// The part's media file and cue list (SPEC §8); `timing` is `parts.timing` parsed.
     media: Option<MediaView>,
     timing: Option<serde_json::Value>,
+    /// A change made here to the times of this file can be undone (SPEC §8.6).
+    timing_undo: bool,
     /// Where the learner is in this work, in this part or another (SPEC §4.6).
     position: Option<alst_core::ReadingPosition>,
 }
@@ -420,7 +422,8 @@ fn get_part_view(state: State<AppState>, part_id: String) -> Res<PartView> {
     };
     let timing = part.timing.as_deref().and_then(|t| serde_json::from_str(t).ok());
     let position = store.reading_position(&work.id).map_err(err)?;
-    Ok(PartView { position, parts: store.list_parts(&work.id).map_err(err)?, work, part_id, rtl: lang.rtl, units, tokens, media, timing })
+    let timing_undo = store.can_undo_timing(&part.id).map_err(err)?;
+    Ok(PartView { position, timing_undo, parts: store.list_parts(&work.id).map_err(err)?, work, part_id, rtl: lang.rtl, units, tokens, media, timing })
 }
 
 fn squash(text: &str) -> String {
@@ -551,6 +554,17 @@ fn finish_part(app: tauri::AppHandle, state: State<AppState>, part_id: String, m
     store.finish_position(&part_id).map_err(err)?;
     state.forward_events(&app, &store);
     Ok(Finished { marked: created.map_or(0, |c| c.count), undo: created.map(|c| c.stamp.to_string()) })
+}
+
+/// "This line starts now" (SPEC §8.6). `seen_start`: where the reader showed the line; `now`: playback time, ms.
+#[tauri::command(async)]
+fn start_cue_at(state: State<AppState>, part_id: String, cue: usize, seen_start: i64, now: i64) -> Res<alst_core::TimingChange> {
+    state.store()?.start_cue_at(&part_id, cue, seen_start, now).map_err(err)
+}
+
+#[tauri::command(async)]
+fn undo_timing(state: State<AppState>, part_id: String) -> Res<()> {
+    state.store()?.undo_timing(&part_id).map_err(err)
 }
 
 /// Make the words a `finish_part` marked new again, except those changed since. The part stays read. Returns how many.
@@ -816,6 +830,8 @@ pub fn run() {
             list_works,
             rename_work,
             save_position,
+            start_cue_at,
+            undo_timing,
             reading_position,
             reading_positions,
             work_deletion,

@@ -13,6 +13,8 @@ pub struct Store {
     site_id: String,
     pub(crate) tables: crate::sync::Tables,
     pub(crate) replay_hook: Option<crate::srs::ReplayHook>,
+    /// Changes to transcript times that can be undone until the app closes (SPEC §8.6).
+    pub(crate) timing_undo: Vec<crate::timing::TimingUndo>,
 }
 
 #[derive(Debug, Clone)]
@@ -447,7 +449,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let tables = crate::sync::discover(&conn)?;
-        Ok(Self { conn, clock: hlc::Hlc::new(last as u64), site_id, tables, replay_hook: None })
+        Ok(Self { conn, clock: hlc::Hlc::new(last as u64), site_id, tables, replay_hook: None, timing_undo: Vec::new() })
     }
 
     pub fn site_id(&self) -> &str {
@@ -2007,6 +2009,22 @@ pub(crate) fn insert_row(tx: &Transaction, tbl: &str, id: &str, cols: &[(&str, V
         record_change(tx, tbl, id, col, v, stamp, site)?;
     }
     Ok(())
+}
+
+/// Give a part other times and write its other content columns again, all with one clock (SPEC §8.6). Not `deleted`: a part
+/// that another device has replaced meanwhile must stay gone.
+pub(crate) fn record_part(tx: &Transaction, id: &str, title: &Option<String>, timing: &str, stamp: u64, site: &str) -> Result<()> {
+    let (idx, text, words, media): (i64, String, i64, Option<String>) =
+        tx.query_row("SELECT idx, text, word_count, media_hash FROM parts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    let cols = [
+        ("idx", idx.into()),
+        ("title", title.clone().into()),
+        ("text", text.into()),
+        ("word_count", words.into()),
+        ("media_hash", media.into()),
+        ("timing", timing.to_string().into()),
+    ];
+    update_cols(tx, "parts", id, &cols, stamp, site)
 }
 
 /// Insert the row, or if it exists (a tombstone being revived) write every given column again.

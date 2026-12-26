@@ -140,8 +140,9 @@ export function summarize(events) {
   };
 }
 
-/** Which recordings of the same cue to delete so only the newest `keep` remain (`keep` 0 = none). Newest first in `list`. */
-export function recordingsToDelete(list, cueKey, keep) {
-  const mine = list.filter((r) => r.source?.cueKey === cueKey);
+/** Which recordings of the same cue to delete so only the newest `keep` remain (`keep` 0 = none). Newest first in `list`.
+ * `text`: the cue's part and place in its text, which stay when its times are corrected. */
+export function recordingsToDelete(list, cueKey, keep, text) {
+  const mine = list.filter(({ source: s }) => s?.cueKey === cueKey || (text && s?.partId === text.partId && s?.cue?.a === text.a));
   return mine.slice(keep).map((r) => r.id);
 }

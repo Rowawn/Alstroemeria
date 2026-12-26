@@ -101,3 +101,11 @@ fn not_a_zip_and_no_manifest() {
     assert!(err(&p).contains("zip"));
     assert!(err(&zip_files("nomanifest", &[("items/a.md", b"x")])).contains("manifest.json not found"));
 }
+
+#[test]
+fn corrected_times_give_a_part_the_title_an_import_would() {
+    // alst-core can't use alst-text, so it writes the title again itself (SPEC §8.6).
+    let cues = [(4_000, 9_000), (3_599_000, 3_725_000)].map(|(start, end)| alst_text::cues::Cue { start, end, text: "uno".into() });
+    let part = &alst_text::cues::into_parts(&cues, 5000)[0];
+    assert_eq!(part.title, alst_core::timing::range_title(4_000, 3_725_000));
+}

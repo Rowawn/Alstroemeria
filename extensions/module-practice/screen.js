@@ -122,10 +122,14 @@ async function shadowRecord(alongside) {
   const c = cue();
   const key = cueKey(c);
   const dur = c.end - c.start;
+  if (dur <= 0) { // the reader's "Starts now" can leave a line without a time of its own
+    state.shadow = { phase: "idle", rec: null, result: null, msg: "This line has no time of its own in the audio. Take another one." };
+    return render();
+  }
   state.shadow = { phase: "recording", rec: null, result: null, msg: "" };
   render();
   const started = Date.now();
-  const recording = alst.ui.record({ maxMs: Math.min(60000, dur * 2 + 3000), source: { workId: state.work.id, partId: state.part.id, cueKey: key, cue: { start: c.start, end: c.end } } });
+  const recording = alst.ui.record({ maxMs: Math.min(60000, dur * 2 + 3000), source: { workId: state.work.id, partId: state.part.id, cueKey: key, cue: { start: c.start, end: c.end, a: c.a } } });
   if (alongside) setTimeout(() => playNative().catch(() => {}), 350);
   let rec;
   try { rec = await recording; } finally { stopAudio(); }
@@ -140,7 +144,7 @@ async function shadowRecord(alongside) {
   // Keep the newest few recordings of this cue.
   const list = await alst.audio.recordings.list();
   // "None" still keeps the one just made, until the user leaves the cue (see `forgetRecording`).
-  for (const id of recordingsToDelete(list, key, Math.max(1, state.options.keep))) await alst.audio.recordings.delete(id);
+  for (const id of recordingsToDelete(list, key, Math.max(1, state.options.keep), { partId: state.part.id, a: c.a })) await alst.audio.recordings.delete(id);
   render();
   if (result && state.options.autoAdvance && state.cueIx < cues().length - 1) setTimeout(() => gotoCue(state.cueIx + 1), 1500);
 }
@@ -465,7 +469,7 @@ alst.on("open", guard(async (p) => {
     // The reader's cue and the stored one can differ by rounding: take the nearest start within a second, else the cue there.
     const want = Number(p.cue?.start);
     if (Number.isFinite(want)) {
-      let best = -1, gap = 1000;
+      let best = cues().findIndex((c) => c.start === want && c.a === p.cue.a), gap = best < 0 ? 1000 : 0;
       cues().forEach((c, i) => { const d = Math.abs(c.start - want); if (d < gap) { gap = d; best = i; } });
       if (best < 0) best = cues().findLastIndex((c) => c.start <= want);
       if (best >= 0) state.cueIx = best;

@@ -21,6 +21,9 @@ their own versions.
   words, some of them invented, estimates how many you know; then you look through pages of 50 words around that level and tap the ones
   you don't know. Or paste or open a list of your own. You see how many words it is before anything is saved, words that have a status
   are never changed, and all of it can be undone later. The check needs a list of words by how common they are, which for now is a file you choose.
+- Fix timing: when the text of a podcast, video or audiobook doesn't match its sound, press "Fix timing" at the player (on a phone, on the sentence
+  being played), listen, and press "Starts now" on a sentence when you hear it begin. It and everything after it move along; what comes
+  before stays. It can be undone, step by step, and reaches your other devices.
 - Quiet, on Home: a plan without listening or speaking, and Review without sound on this device. Audio you start yourself in a text still plays.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.
