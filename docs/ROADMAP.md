@@ -677,6 +677,19 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
    its licence is settled (§17.3). Until then the check works with a list file the user picks.
 5. **Podcast timing:** "This line starts now" shifts that cue and every later one.
 
+**State (2026-12-25).** All five stages are built on the branch `m12-daily-driver`; none is released yet, so nothing of "Done when" has started.
+
+- Stage 1: everything in the list. Stage 2 (SPEC §7, §8.4, §11): everything in the list; form descriptions for Spanish only.
+- Stage 3 (§3.1–§3.3, §4.5, §4.6, §8.5, §9.8): the new frame, Home with a plan for the day, Library, the word window, rename, delete, reading
+  position, sync that tries again.
+- Stage 4 (§3.4): everything but a published frequency list. Its licence is open; the check works with a file the user picks.
+- Stage 5 (§8.6): "Fix timing" in the reader, with undo, synced.
+- **Not verified:** any of it on a real phone (Android's Back, the on-screen keyboard, speed, dictionary import time and size) or on Windows; the packaged app
+  and the system's own web view (the screens were checked in Chrome, against a development build); sync between two real devices (only between two
+  stores or services in tests); real sound, video and microphone; screen readers; Japanese and Korean on most new screens.
+- **Left:** those checks and M11 step 8 on devices; the frequency list; measuring the two large dictionaries on the phone before they sync there; the
+  release for macOS, Android and Windows; then the seven days of use.
+
 Rules for this milestone:
 - Colours, spacing and shared controls live in one place, apart from what screens do: the user plans a deeper UX overhaul later.
 - Spanish-specific behaviour goes in `extensions/lang-es` where the host API allows, so M13 can build on it.
