@@ -130,6 +130,15 @@ pub(crate) fn raw_body<'a>(request: &'a Request<'_>) -> Res<std::borrow::Cow<'a,
     }
 }
 
+/// The file a command was given: its body or, for a large one, the upload in the media store that `x-staged-id` names
+/// (SPEC §8.1), which is then gone. In one piece, a large body fills the memory of a phone.
+pub(crate) fn file_body(state: &AppState, request: &Request<'_>) -> Res<Vec<u8>> {
+    if !request.headers().contains_key("x-staged-id") {
+        return Ok(raw_body(request)?.into_owned());
+    }
+    state.media.take_staged(&header(request, "x-staged-id")?).map_err(err)
+}
+
 fn header(request: &Request<'_>, name: &str) -> Res<String> {
     let v = request.headers().get(name).and_then(|v| v.to_str().ok()).ok_or_else(|| format!("missing header {name}"))?;
     Ok(percent_encoding::percent_decode_str(v).decode_utf8_lossy().into_owned())
@@ -306,13 +315,13 @@ fn create_work(state: State<AppState>, language: String, title: String, text: St
     store_import(&state, &language, import::from_text(&title, &text))
 }
 
-/// Body: the .epub bytes. Headers: `x-language`, `x-filename` (percent-encoded).
+/// Body: the .epub bytes, or staged (`file_body`). Headers: `x-language`, `x-filename` (percent-encoded).
 #[tauri::command]
 async fn import_epub(state: State<'_, AppState>, request: Request<'_>) -> Res<Work> {
     let language = header(&request, "x-language")?;
     let filename = header(&request, "x-filename").unwrap_or_default();
     let fallback = filename.trim_end_matches(".epub").to_string();
-    let work = import::epub::import(&raw_body(&request)?, &fallback).map_err(err)?;
+    let work = import::epub::import(&file_body(&state, &request)?, &fallback).map_err(err)?;
     store_import(&state, &language, work)
 }
 
@@ -578,13 +587,13 @@ fn undo_finish(app: tauri::AppHandle, state: State<AppState>, undo: String) -> R
 
 // ---- dictionaries ---------------------------------------------------------------------------
 
-/// Body: the Yomitan .zip bytes. Header: `x-language`. Imports on a second connection so the
+/// Body: the Yomitan .zip bytes, or staged (`file_body`). Header: `x-language`. Imports on a second connection so the
 /// reader stays responsive while a large dictionary loads.
 #[tauri::command]
 async fn import_dictionary(state: State<'_, AppState>, request: Request<'_>) -> Res<DictInfo> {
     let language = header(&request, "x-language")?;
     state.lang(&language)?;
-    let bytes = raw_body(&request)?.into_owned();
+    let bytes = file_body(&state, &request)?;
     let (path, store, media) = (state.db_path.clone(), state.store.clone(), state.media.clone());
     let info = tauri::async_runtime::spawn_blocking(move || -> Res<DictInfo> {
         let mut conn = alst_core::db::open(&path).map_err(err)?;

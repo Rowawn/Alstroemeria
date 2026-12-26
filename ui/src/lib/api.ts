@@ -247,6 +247,16 @@ async function uploadMedia(file: File, onProgress?: (fraction: number) => void):
   return id;
 }
 
+/**
+ * Send a file to a command that takes one. A large one goes up in chunks first: Android turns a binary body into text, which
+ * for a 22 MB dictionary took 1.8 GB and stopped the page for many seconds.
+ */
+async function sendFile<T>(command: string, file: File, headers: Record<string, string> = {}): Promise<T> {
+  if (file.size <= CHUNK) return invoke<T>(command, await bytesOf(file), { headers });
+  const staged = await uploadMedia(file);
+  return invoke<T>(command, new Uint8Array(), { headers: { ...headers, "x-staged-id": staged } });
+}
+
 /** URL the webview can play a media-store file from (`alstmedia://` protocol, SPEC §8). */
 export const mediaUrl = (hash: string) => convertFileSrc(hash, "alstmedia");
 
@@ -343,10 +353,8 @@ export const api = {
   parts: (workId: string) => invoke<PartInfo[]>("list_parts", { workId }),
   createWork: (language: string, title: string, text: string) =>
     invoke<Work>("create_work", { language, title, text }),
-  importEpub: async (language: string, file: File) =>
-    invoke<Work>("import_epub", await bytesOf(file), {
-      headers: { "x-language": language, "x-filename": encodeURIComponent(file.name) },
-    }),
+  importEpub: (language: string, file: File) =>
+    sendFile<Work>("import_epub", file, { "x-language": language, "x-filename": encodeURIComponent(file.name) }),
   importUrl: (language: string, url: string) => invoke<Work>("import_url", { language, url }),
   importMedia: async (language: string, title: string, media: File, subtitle: File | null, onProgress?: (f: number) => void) => {
     const upload = await uploadMedia(media, onProgress);
@@ -414,10 +422,10 @@ export const api = {
   // Known words (SPEC §3.4).
   setupState: (language: string) => invoke<SetupState>("setup_state", { language }),
   setupList: (language: string) => invoke<{ words: number; dropped: Record<"notWords" | "names" | "repeated" | "unlisted", number> }>("setup_list", { language }),
-  setupKeepList: async (language: string, file: File) =>
-    invoke<void>("setup_keep_list", await bytesOf(file), { headers: { "x-language": language, "x-filename": encodeURIComponent(file.name) } }),
+  setupKeepList: (language: string, file: File) =>
+    sendFile<void>("setup_keep_list", file, { "x-language": language, "x-filename": encodeURIComponent(file.name) }),
   setupForgetList: (language: string) => invoke<void>("setup_forget_list", { language }),
-  setupReadText: async (file: File) => invoke<string>("setup_read_text", await bytesOf(file)),
+  setupReadText: (file: File) => sendFile<string>("setup_read_text", file),
   setupQuestions: (language: string, seed: number, answers: WordAnswer[], shown: string[]) =>
     invoke<{ text: string; rank: number | null }[]>("setup_questions", { language, seed, answers, shown }),
   setupEstimate: (language: string, answers: WordAnswer[]) => invoke<WordEstimate | null>("setup_estimate", { language, answers }),
@@ -426,8 +434,8 @@ export const api = {
   setupSave: (language: string, pick: WordPick) => invoke<{ marked: number; undo: string }>("setup_save", { language, pick }),
   setupUndo: (undo: string) => invoke<number>("setup_undo", { undo }),
   dictionaries: () => invoke<DictInfo[]>("list_dictionaries"),
-  importDictionary: async (language: string, file: File) =>
-    invoke<DictInfo>("import_dictionary", await bytesOf(file), { headers: { "x-language": language } }),
+  importDictionary: (language: string, file: File) =>
+    sendFile<DictInfo>("import_dictionary", file, { "x-language": language }),
   deleteDictionary: (id: number) => invoke<void>("delete_dictionary", { id }),
   setDictionaryEnabled: (id: number, enabled: boolean) => invoke<void>("set_dictionary_enabled", { id, enabled }),
   setDictionaryOrder: (ids: number[]) => invoke<void>("set_dictionary_order", { ids }),
@@ -439,8 +447,8 @@ export const api = {
   // extensions (SPEC §6.9)
   extensions: () => invoke<ExtensionList>("list_extensions"),
   resolveExtensions: (language: string) => invoke<ResolvedView>("resolve_extensions", { language }),
-  inspectExtension: async (file: File) => invoke<PackageInfo>("inspect_extension", await bytesOf(file)),
-  installExtension: async (file: File) => invoke<ExtInfo>("install_extension", await bytesOf(file)),
+  inspectExtension: (file: File) => sendFile<PackageInfo>("inspect_extension", file),
+  installExtension: (file: File) => sendFile<ExtInfo>("install_extension", file),
   nativePins: () =>
     invoke<{ id: string; name: string; version: string; author: string; size: number; published: boolean; installedVersion: string | null; availableHere: boolean }[]>("native_pins"),
   installPinned: (id: string) => invoke<ExtInfo>("install_pinned", { id }),

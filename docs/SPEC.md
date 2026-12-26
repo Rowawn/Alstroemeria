@@ -838,6 +838,8 @@ deduplicated and sync-friendly. The synced `media` row (`id` = hash, `mime`, `si
 
 - **Upload** is chunked (`media_upload_begin` / `media_upload_chunk` of 1 MiB / the finishing import command), into
   `media/tmp/` and hashed at the end, so memory stays bounded and Android's JSON-encoded binary bodies stay small per call.
+  Every other file over 1 MiB (dictionary, EPUB, word list, extension) goes up the same way, and its command names it in
+  `x-staged-id` instead of carrying it: a 22 MB dictionary in one body took 1.8 GB on a phone and stopped the page for 13 s.
   Half-finished uploads are deleted at startup. Downloads (podcast audio) stream into the same store, max 2 GiB per file.
 - **Playback** uses the `alstmedia://` protocol (`http://alstmedia.localhost/<hash>` on Windows/Android) with `Range`
   support, and `media-src` in the CSP. A request is answered with at most 8 MiB, so a plain GET of a big file is still

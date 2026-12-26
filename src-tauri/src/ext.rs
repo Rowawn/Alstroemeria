@@ -48,7 +48,7 @@ pub struct PackageInfo {
 /// Validate a `.alext` without installing it; the UI shows its permissions before `install_extension`.
 #[tauri::command]
 pub fn inspect_extension(state: State<AppState>, request: Request<'_>) -> Res<PackageInfo> {
-    let pkg = install::read_package(&crate::raw_body(&request)?).map_err(err)?;
+    let pkg = install::read_package(&crate::file_body(&state, &request)?).map_err(err)?;
     let reg = state.registry()?;
     Ok(PackageInfo {
         existing_version: reg.get(&pkg.manifest.id).map(|e| e.manifest.version.clone()),
@@ -59,7 +59,7 @@ pub fn inspect_extension(state: State<AppState>, request: Request<'_>) -> Res<Pa
 
 #[tauri::command]
 pub fn install_extension(state: State<AppState>, request: Request<'_>) -> Res<ExtInfo> {
-    install_bytes(&state, &crate::raw_body(&request)?)
+    install_bytes(&state, &crate::file_body(&state, &request)?)
 }
 
 /// Validate, install and enable a `.alext` the user chose to install (SPEC §6.9.2).

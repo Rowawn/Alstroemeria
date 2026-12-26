@@ -76,6 +76,13 @@ impl MediaDir {
         self.tmp_path(id)
     }
 
+    /// What a staged upload holds, for a file that is read once and not kept here. The upload is gone afterwards.
+    pub fn take_staged(&self, id: &str) -> Result<Vec<u8>> {
+        let bytes = fs::read(self.tmp_path(id)?).map_err(|_| Error::Invalid("unknown upload".into()));
+        self.abort(id);
+        bytes
+    }
+
     /// Drop a staged upload (after a failed import).
     pub fn abort(&self, id: &str) {
         if let Ok(p) = self.tmp_path(id) {
@@ -217,6 +224,19 @@ mod tests {
     }
 
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    #[test]
+    fn a_staged_file_is_read_once() {
+        let (m, root) = dir();
+        let id = m.begin().unwrap();
+        m.append(&id, b"hel").unwrap();
+        m.append(&id, b"lo").unwrap();
+        assert_eq!(m.take_staged(&id).unwrap(), b"hello");
+        assert_eq!(fs::read_dir(root.join("tmp")).unwrap().count(), 0);
+        assert!(m.take_staged(&id).is_err());
+        assert!(m.take_staged("../x").is_err());
+        fs::remove_dir_all(root).ok();
+    }
 
     #[test]
     fn chunked_upload_is_content_addressed_and_deduplicated() {

@@ -1,7 +1,7 @@
 //! Commands of the setup of known words (SPEC §3.4): the frequency list of a language, the quick check, the sweep, and lists
 //! of words. The logic is in `alst_text::{vocab, wordlist}` and `Store::mark_new_terms`.
 
-use crate::{AppState, Res, err, header, raw_body};
+use crate::{AppState, Res, err, header, file_body};
 use alst_core::{MarkLog, MarkedBatch, NewWord};
 use alst_dict::{Has, WordCheck};
 use alst_text::langdata::{self, WordsPin};
@@ -100,7 +100,7 @@ pub fn setup_list(state: State<AppState>, language: String) -> Res<ListSize> {
 pub fn setup_keep_list(state: State<AppState>, request: Request<'_>) -> Res<()> {
     let lang = state.lang(&header(&request, "x-language")?)?;
     state.require_langdata(&lang)?;
-    own::keep(&state.data_dir, &lang, &header(&request, "x-filename")?, &raw_body(&request)?).map_err(err)
+    own::keep(&state.data_dir, &lang, &header(&request, "x-filename")?, &file_body(&state, &request)?).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -112,8 +112,8 @@ pub fn setup_forget_list(state: State<AppState>, language: String) -> Res<()> {
 
 /// Body: a text file in any encoding. Returns its text.
 #[tauri::command(async)]
-pub fn setup_read_text(request: Request<'_>) -> Res<String> {
-    Ok(alst_text::cues::decode(&raw_body(&request)?))
+pub fn setup_read_text(state: State<AppState>, request: Request<'_>) -> Res<String> {
+    Ok(alst_text::cues::decode(&file_body(&state, &request)?))
 }
 
 /// The first round of the quick check, or with its answers and words the second.

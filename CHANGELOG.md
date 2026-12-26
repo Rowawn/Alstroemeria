@@ -72,6 +72,8 @@ their own versions.
   examples and synonyms are collapsed. Dictionaries whose file the app has kept are converted by themselves after the
   update; for older ones it asks once to import the file again, which now replaces the old copy.
 - Importing a large dictionary uses about half the memory, and words can be saved while it runs.
+- On Android, large files (dictionaries, books, word lists, extensions) are handed over in pieces. A 22 MB dictionary took 1.8 GB of memory and
+  stopped the app for 13 seconds; now it needs about 120 MB and never stops it for longer than a quarter of a second.
 - "Finish part" takes one click and opens the next part. "Mark remaining new words as known" now sits beside the button, starts
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
