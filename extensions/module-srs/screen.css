@@ -69,7 +69,7 @@ button.danger, button.danger:hover:not(:disabled) { background: var(--danger, #b
 @media (max-width: 520px) {
   nav.review { position: absolute; top: 8px; right: 8px; margin: 0; }
   nav.review > button { display: none; }
-  .row.session .grow { flex-basis: calc(100% - 160px); padding-right: 60px; min-height: 44px; display: flex; align-items: center; }
+  .row.session .grow { flex-basis: calc(100% - 160px); margin-right: 60px; min-height: 44px; display: flex; align-items: center; }
 }
 @media (max-width: 360px) {
   td, th { padding: 8px 3px; }

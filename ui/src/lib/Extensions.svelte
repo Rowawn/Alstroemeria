@@ -430,7 +430,6 @@
     color: var(--warn);
   }
   .btn {
-    display: inline-block;
     padding: 0.4rem 0.6rem;
     border: 1px solid var(--border);
     border-radius: 6px;

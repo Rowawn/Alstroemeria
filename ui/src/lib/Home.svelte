@@ -166,7 +166,7 @@
         <p class="muted small">
           {[fresh ? [kindOf(top.kind).name, size(top)].filter(Boolean).join(" · ") : where(top), lines ? `${lines.newWords.toLocaleString("en")} new ${lines.newWords === 1 ? "word" : "words"}` : ""].filter(Boolean).join(" · ")}
         </p>
-        {#if top.words}<blockquote lang={id}>{lines?.text ?? ""}</blockquote>{/if}
+        {#if top.words}<blockquote lang={id}><span>{lines?.text ?? ""}</span></blockquote>{/if}
         <button class="primary big" onclick={() => onOpen(top.partId)}>{fresh ? "Open" : "Continue"}</button>
       </div>
     </section>
@@ -297,13 +297,16 @@
   .continue button {
     margin-top: var(--sp-3);
   }
-  /* Two lines whether or not the text is there yet. */
+  /* Room for two lines whether or not the text is there yet. The lines are cut in a box of their own: Android's text size
+     changes the letters but not `em`, so a height here would show half a third line, or cut the second. */
   blockquote {
     margin: var(--sp-2) 0 0;
     max-width: 34em;
-    height: calc(2 * 1.5em);
+    min-height: calc(2 * 1.5em);
     font: 17px/1.5 var(--read);
     color: var(--muted);
+  }
+  blockquote span {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;

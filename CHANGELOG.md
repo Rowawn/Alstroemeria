@@ -17,6 +17,7 @@ their own versions.
 - The reader's header is one slim strip: back, title and chapter, "3 of 24" with arrows (press it for all parts), and a menu for the rest. On a phone the
   player is much smaller and each sentence has the whole width, so several lines of text stay in sight beside an open word.
 - On phones, buttons and checkboxes everywhere are large enough to press, and a review card fits with its answer buttons, on the smallest too.
+  Undo in a review is no longer under the speaker on wider phones, and Home shows its two lines of text whole with Android's smaller or larger text.
 - Known words: tell the app which words you already know, on Home while a language is new, and in Settings → Languages. A quick check of about 40
   words, some of them invented, estimates how many you know; then you look through pages of 50 words around that level and tap the ones
   you don't know. Or paste or open a list of your own. You see how many words it is before anything is saved, words that have a status
