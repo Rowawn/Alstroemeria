@@ -100,8 +100,10 @@
     border-radius: var(--r-ctl);
     cursor: pointer;
   }
-  .way:hover {
-    background: var(--raised);
+  @media (hover: hover) {
+    .way:hover {
+      background: var(--raised);
+    }
   }
   .way:has(:focus-visible) {
     outline: 2px solid var(--accent);

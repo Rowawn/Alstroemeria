@@ -82,7 +82,8 @@ the pack's language, so that its items show.
 `menu` (`top`, `side`), `libraryView` (`list`, `covers`), `librarySort` (§3.3), `quiet` (`off`, `on`, §3.2).
 
 **Where the learner is** (`route.svelte.ts`) lives in the browser history: place, section of Settings, open part, extension screen on top.
-Android's Back goes one step back, and leaves the app only from the first one. An open dialog, menu or command list has a step of its
+Android's Back goes one step back, and leaves the app only from the first one. It then stays in memory. Android stops an app out of sight
+after some seconds to minutes; an import then waits, and goes on when the app is back in front. An open dialog, menu or command list has a step of its
 own (`openDialog` in `route.svelte.ts`), so Back closes it, or goes back a step within it, before it leaves the place. Going to the next part is not a step, so Back
 from the reader leads to where it was opened. Changing it goes through `route.open/read/list/back`.
 
@@ -103,7 +104,8 @@ look does not touch their logic. `--frame-top/left/bottom` say how much of the w
 
 **Small windows.** Every screen works from 320 px wide without sideways scrolling. At 760 px or narrower, what can be pressed is 44 px high (`--ctl-h`; a checkbox with
 its label; small-looking buttons have a larger invisible area). Only the status buttons are narrower than that, as seven share a row. While a card is asked
-on a phone, Review shows no tabs, so that the answer buttons fit.
+on a phone, Review shows no tabs, so that the answer buttons fit. Dialogs fit in what the on-screen keyboard leaves (`on-screen-keyboard.ts`). Looks for "hover" apply only
+where there is a pointer, since a touch leaves them behind.
 
 ### 3.2 Home and today's plan (M12)
 
@@ -916,7 +918,8 @@ the other dictionaries collapsed. At 760 px or narrower it is a sheet of one col
   the window is open the page has that much more room at its end; closing keeps the room if the text would jump otherwise. `readable()`
   says what part of the window shows text; the sentence being played is kept inside it too.
 - **On-screen keyboard.** Where it covers the page instead of shortening it (`on-screen-keyboard.ts`), the sheet sits on top of it and
-  gets lower; the field and the word are brought into view again.
+  gets lower; the field and the word are brought into view again. Android also moves the page up to show the field, a moment later.
+- **Back** closes the sheet first on a phone (§3.1), as it does a dialog.
 - **Header.** One strip: back, title with part and author below, extension panels, "3 of 24" between arrows (it opens the list of parts, §3.3) and
   a "…" menu (panels, commands, shortcuts). It scrolls away with the text. Below 900 px the panels are only in the menu, at 370 px or
   narrower the arrows go.

@@ -80,8 +80,10 @@
     background: none;
     color: var(--muted);
   }
-  nav button:hover:not(:disabled) {
-    color: var(--fg);
+  @media (hover: hover) {
+    nav button:hover:not(:disabled) {
+      color: var(--fg);
+    }
   }
   nav button[aria-current],
   nav button[aria-current]:hover {

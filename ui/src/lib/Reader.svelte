@@ -15,7 +15,8 @@
   import { dismiss, toast } from "./notify.svelte";
   import LangData from "./LangData.svelte";
   import { langdata, needsLangData } from "./langdata-state.svelte";
-  import { keyboardCover } from "./on-screen-keyboard";
+  import { onScreenKeyboard } from "./on-screen-keyboard";
+  import { openDialog } from "./route.svelte";
   import { palette } from "./palette.svelte";
   import PanelHost from "./PanelHost.svelte";
   import { actionFor, allowed, findWord, focusOf, growTo, nothingFound, repeats, scrollFor, type Dir, type Kind } from "./reader-keys";
@@ -531,6 +532,16 @@
     else showPanel(ext, panelId);
   }
 
+  // On a phone they are sheets over the text, which Back closes before it leaves the reader.
+  const sheets = matchMedia("(max-width: 760px)");
+  const panelOpen = $derived(!!openPanelRef);
+  $effect(() => {
+    if (panelOpen && sheets.matches) return openDialog(() => (openPanelRef = null));
+  });
+  $effect(() => {
+    if (wordOpen && sheets.matches) return openDialog(closeWord);
+  });
+
   // Below the text there is room to scroll its end clear of the window. When the window closes, the room stays if the text
   // would jump without it.
   let room = $state(false);
@@ -543,10 +554,11 @@
   });
 
   // The on-screen keyboard: the window sits on top of it, and the word and the field stay in sight.
-  let keyboard = $state(0);
+  let keyboard = $state(onScreenKeyboard(0, null));
   onMount(() => {
+    const measure = () => (keyboard = onScreenKeyboard(innerHeight, visualViewport));
     const fit = async () => {
-      keyboard = keyboardCover(innerHeight, visualViewport);
+      measure();
       if (!wordOpen) return;
       await rendered();
       const field = document.activeElement;
@@ -555,9 +567,11 @@
     };
     addEventListener("resize", fit);
     visualViewport?.addEventListener("resize", fit);
+    visualViewport?.addEventListener("scroll", measure); // Android moves the page up to a field a moment later
     return () => {
       removeEventListener("resize", fit);
       visualViewport?.removeEventListener("resize", fit);
+      visualViewport?.removeEventListener("scroll", measure);
     };
   });
 
@@ -613,7 +627,7 @@
   const menuHeight = () => (textEl ? parseFloat(getComputedStyle(textEl).scrollMarginTop) || 0 : 0);
   /** The part of the window where text can be read: below the menu and the player, above what is docked at the bottom. */
   function readable() {
-    const top = Math.max(menuHeight(), playerEl?.getBoundingClientRect().bottom ?? 0);
+    const top = Math.max(menuHeight() + keyboard.above, playerEl?.getBoundingClientRect().bottom ?? 0);
     const docked = [wordEl, panelEl].filter((el) => el && getComputedStyle(el).position === "fixed");
     return { top, bottom: Math.min(innerHeight, ...docked.map((el) => el!.getBoundingClientRect().top)) };
   }
@@ -896,7 +910,7 @@
   <LangData id={langdataId} />
   <button onclick={onBack}>Back</button>
 {:else if view}
-  <div class="layout" class:room class:media={!!view.media} class:paneled={!!openPanelRef} style:--keyboard={`${keyboard}px`} bind:this={layoutEl}>
+  <div class="layout" class:room class:media={!!view.media} class:paneled={!!openPanelRef} style:--keyboard={`${keyboard.height}px`} style:--covered={`${keyboard.cover}px`} bind:this={layoutEl}>
     <div class="main">
       <header>
         <button class="quiet icon" aria-label="Back to {from}" title="Back to {from}" onclick={onBack}><Icon name="back" /></button>
@@ -1374,8 +1388,10 @@
     border-radius: 3px;
     padding: 0 1px;
   }
-  .w:hover {
-    outline: 1px solid var(--accent);
+  @media (hover: hover) {
+    .w:hover {
+      outline: 1px solid var(--accent);
+    }
   }
   .s0 {
     background: var(--s0);
@@ -1538,7 +1554,7 @@
       --word-h: calc((100dvh - var(--keyboard, 0px)) * 0.46);
     }
     .docked {
-      bottom: var(--keyboard, 0px);
+      bottom: var(--covered, 0px);
       border: none;
       border-radius: 16px 16px 0 0;
       box-shadow: var(--shadow);

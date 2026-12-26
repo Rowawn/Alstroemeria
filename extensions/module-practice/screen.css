@@ -12,7 +12,7 @@ button, select, input, textarea { font: inherit; color: inherit; background: var
 /* WebKit gives a select its own height and ignores ours unless it isn't drawn by the system; then it needs an arrow of its own. */
 select { appearance: none; padding-right: 28px; background: var(--panel, #fafafa) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 8px center; }
 button { cursor: pointer; }
-button:hover:not(:disabled) { background: var(--raised, #eee); }
+@media (hover: hover) { button:hover:not(:disabled) { background: var(--raised, #eee); } }
 :focus-visible { outline: 2px solid var(--accent, #3b6fd4); outline-offset: 2px; }
 button.primary, button.primary:hover:not(:disabled) { background: var(--accent, #3b6fd4); color: var(--on-accent, #fff); border-color: transparent; }
 button.on, button.on:hover:not(:disabled) { background: var(--soft, #dde6fa); border-color: var(--accent, #3b6fd4); }

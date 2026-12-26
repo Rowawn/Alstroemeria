@@ -6,6 +6,7 @@
   import CommandPalette from "$lib/CommandPalette.svelte";
   import { due } from "$lib/due.svelte";
   import { extHost } from "$lib/ext";
+  import { fitDialogsToKeyboard } from "$lib/on-screen-keyboard";
   import { placeScreens, screenKey, type ScreenPlaces } from "$lib/ext/places";
   import { stop as stopSpeech } from "$lib/ext/tts";
   import { closeScreen, screens } from "$lib/ext/screens.svelte";
@@ -101,6 +102,7 @@
     newest = works.reduce<(typeof works)[number] | null>((a, b) => (a && a.createdAt >= b.createdAt ? a : b), null)?.language ?? null;
   }
 
+  onMount(fitDialogsToKeyboard);
   onMount(() => {
     // Core and extension events reach running extensions that may see them (SPEC §6.9.4).
     sync.start();

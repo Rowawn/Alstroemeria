@@ -34,7 +34,7 @@ their own versions.
   recording in progress ends too. Imported cards with sound of their own in their template follow the speaker button.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.
-- On Android, Back goes one step back instead of closing the app, and closes an open dialog or menu first.
+- On Android, Back goes one step back instead of closing the app, and closes an open dialog, menu or word first.
 - The app remembers where you are in each text, recording and video, and opens it there again, on your other devices too. The library shows how far
   you are. Playback never starts by itself.
 - Library items can be renamed and deleted, on all your devices. Before deleting, the app says what goes (the text, and the audio or video
@@ -78,6 +78,8 @@ their own versions.
   unticked and is remembered on each device; a message says how many words were marked and offers Undo.
 
 ### Fixed
+- On Android, leaving the app with Back no longer ends it, so an import goes on when you come back. Dialogs and the word window fit above the on-screen keyboard, text no
+  longer shows through behind the clock, and what you touched last no longer looks chosen.
 - Opening a word in a long text is faster.
 - While a dictionary was being imported, the window could stop for up to about half a second when you opened or saved a word.
 - On a Mac, selection lists have the same height as the fields and buttons beside them.

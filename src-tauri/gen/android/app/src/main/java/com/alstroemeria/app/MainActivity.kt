@@ -10,6 +10,7 @@ import android.net.wifi.WifiManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
@@ -19,6 +20,13 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    // Back on the first screen puts the app aside, as in other apps. Tauri would end the process, and an import or sync with it.
+    // Added first, so it is asked last: Tauri's own callback goes back within the page while there is somewhere to go.
+    onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        moveTaskToBack(true)
+      }
+    })
     super.onCreate(savedInstanceState)
   }
 

@@ -79,9 +79,12 @@ button,
   display: inline-flex;
   align-items: center;
 }
-button:hover:not(:disabled),
-.btn:hover {
-  background: var(--raised);
+/* Only with a pointer: after a touch, "hover" stays on what was touched, which then looks chosen. */
+@media (hover: hover) {
+  button:hover:not(:disabled),
+  .btn:hover {
+    background: var(--raised);
+  }
 }
 /* The one thing to do here. */
 button.primary,
@@ -168,7 +171,9 @@ button.icon {
 dialog {
   padding: 0;
   width: min(28rem, calc(100vw - 2 * var(--sp-4)));
-  max-height: calc(100dvh - 2 * var(--sp-5));
+  /* Between what the on-screen keyboard covers and what it pushed out of sight (`on-screen-keyboard.ts`). */
+  inset-block: var(--kb-above, 0px) var(--kb-cover, 0px);
+  max-height: calc(100dvh - var(--kb-above, 0px) - var(--kb-cover, 0px) - 2 * var(--sp-5));
   overflow: auto;
   overscroll-behavior: contain;
   color: inherit;
@@ -235,8 +240,9 @@ dialog::backdrop {
   --frame-left: var(--menu-side);
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  /* The menu scrolls away, but not under the clock. */
   :root[data-menu] {
-    --frame-top: 0px;
+    --frame-top: env(safe-area-inset-top, 0px);
     --frame-left: 0px;
     --frame-bottom: var(--menu-tabs);
   }
@@ -244,6 +250,16 @@ dialog::backdrop {
   :root[data-menu][data-reading] {
     --frame-bottom: 0px;
   }
+}
+
+/* Android's status bar has no ground of its own: without this, what scrolls away shows between the clock and the icons. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px);
+  background: var(--bg);
+  z-index: 5;
 }
 
 /* ---- For fingers: with --ctl-h, everything to press is 44 px high ---- */
