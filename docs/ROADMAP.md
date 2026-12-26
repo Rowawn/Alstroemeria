@@ -700,9 +700,13 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
 - **Upgrade on the phone:** the test build of 0.2.0 (schema 8) filled with made-up data, then this build over it: every text, word, parent, review, setting and
   media file as before, a second start changes nothing. 22 of 120 cards moved to the card of their parent, as ADR 0001 wants; none of these had a review yet.
   An import killed in the middle leaves nothing behind and can be repeated, but the app doesn't say that it was cut off.
+- **The user's phone updated (2026-12-26):** a release-signed arm64 build of this branch over the real 0.2.0 app (same certificate, still
+  0.2.0 / versionCode 200). Its first start synced with the user's Mac over the LAN in 2.8 s (0 rows sent, 2,581 received); afterwards
+  both held the same change vector and the Mac's rows were unchanged. A second attempt a second later ended in `unreachable`, cause not looked into.
 - **Not verified on the phone:** Practice's Dictation and Minimal pairs with material, the Parts list, light mode set in Android itself (only in the page), real sound,
   microphone and speech, pairing by its own Devices screen, a larger text size, sound stopping when something covers the screen or the phone locks.
-- **Not verified:** anything on Windows; an Apple silicon build, and light mode in macOS's web view; sync between two real devices over Wi-Fi; real
+- **Not verified:** anything on Windows; an Apple silicon build, and light mode in macOS's web view; words and reviews made on one real
+  device reaching the other (only the first sync above was seen); real
   sound, video, microphone and speech; screen readers; Japanese and Korean on most new screens.
 - **Left:** those checks and M11 step 8 on devices; publishing the frequency list; the release for macOS, Android and Windows; then the seven days of use.
 
