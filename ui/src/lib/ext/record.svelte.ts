@@ -8,8 +8,18 @@ export type Recording = { extId: string; extName: string; maxMs: number; elapsed
 export const recording = $state<{ current: Recording | null }>({ current: null });
 
 let stopNow: (() => void) | null = null;
+let cancelled = false;
 
+/** Stop and keep what was recorded; before the microphone is there, there is nothing to keep. */
 export function stopRecording() {
+  if (stopNow) stopNow();
+  else cancelled = true;
+}
+
+/** The page that asked for it is gone: stop, also when the microphone is still being opened, and keep nothing. */
+export function cancelRecording(extId: string) {
+  if (recording.current?.extId !== extId) return;
+  cancelled = true;
   stopNow?.();
 }
 
@@ -55,6 +65,10 @@ export async function record(extId: string, extName: string, maxMs: number, sour
   if (recording.current) throw new Error("another recording is already in progress");
   const limit = Math.min(Math.max(Number(maxMs) || MAX_RECORD_MS, 500), MAX_RECORD_MS);
   recording.current = { extId, extName, maxMs: limit, elapsed: 0, level: 0, stopping: false };
+  cancelled = false;
+  const go = () => {
+    if (cancelled) throw new Error("the recording was stopped");
+  };
   let stream: MediaStream | undefined;
   let ctx: AudioContext | undefined;
   const chunks: Int16Array[] = [];
@@ -63,6 +77,7 @@ export async function record(extId: string, extName: string, maxMs: number, sour
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
     });
+    go();
     ctx = new AudioContext();
     const src = ctx.createMediaStreamSource(stream);
     const onChunk = (pcm: Int16Array, level: number) => {
@@ -97,6 +112,7 @@ export async function record(extId: string, extName: string, maxMs: number, sour
       src.connect(proc);
       proc.connect(ctx.destination);
     }
+    go();
     const started = performance.now();
     await new Promise<void>((resolve) => {
       const tick = setInterval(() => {
@@ -112,6 +128,7 @@ export async function record(extId: string, extName: string, maxMs: number, sour
       };
       stopNow = done;
     });
+    go();
     const pcm = concat(chunks);
     if (pcm.length < 1600) throw new Error("nothing was recorded");
     return await api.saveRecording(extId, wavOf(pcm), source);

@@ -1324,7 +1324,11 @@ status only" option; app-made vocabulary cards default to concept cards with rot
     `contributes.transcribers` are shown inline in Settings → Transcription. All others are listed in Settings.
     **Events (M12),** through `alst.on` (`sdk/panel.js`), sent when the screen loads and on change: `language` (the active language's id),
     `quiet` (§3.2) and `visible`. Screens in Review and Practice stay loaded when the learner goes elsewhere, so that a session is still there on
-    return: on `visible: false` they must stop sound and recording, and on `true` read again what may have changed.
+    return: on `visible: false` they must stop sound and recording, and on `true` read again what may have changed. A sound still loading when the
+    learner leaves must not start afterwards. The app does its part: speech and recording that a screen or panel started end when it goes out of
+    view or closes (a recording is thrown away), also when voices or the microphone were still being opened, it can't start new ones until it is
+    back (`frame-sound.ts`), and all speech ends when the learner moves to another place. The reader's player stops when the reader closes or a screen
+    opens over it.
   - `contributes.termActions: [{ id, title, command }]` — buttons in the term editor and the word
     popup. The host calls the extension's command with
     `{ term, language, sentence: { text, start, end }, partId, workId, cue?: { start, end, mediaHash } }`.
@@ -1493,6 +1497,8 @@ Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
 - **Silent unless known otherwise (`createMute` in `audio.js`):** sound needs both the app's word that Quiet is off and a stored mute that was read and
   is off. While either is unknown, being read or unreadable, or the stored value is one it doesn't know, Review is silent and the speaker shows it. Pressing the speaker turns the
   sound on in any case; during Quiet only until the learner leaves the screen, when Quiet either has ended or silences it again.
+- **Only in front:** nothing plays while the screen or the app's window can't be seen. A card's template may hold `<audio autoplay>` or a script with
+  sound; its page is guarded (`guardCard`) so that this too sounds only while Review may, and only right after a press in the card.
 - **Browse:** search notes and cards by text, deck, tag, state; edit fields; suspend, delete, move.
 - **Stats:** due forecast (30 days), reviews per day, true retention, cards by state.
 - **Import / export** of `.apkg`.
@@ -2063,6 +2069,10 @@ the activity walks its cues in order, with previous/next and "Open in reader".
   recorded audio (for example Japanese pitch-accent pairs) set `"needsAudio": true` and are hidden without it.
   First-party sets (about 20 items each, written for M11): **es** r/rr, stress (papa/papá; término/termino/terminó as pairs),
   n/ñ; **ja** long vowels, geminate っ, ん before a vowel; **ko** plain/tense/aspirated stops and affricates (달/딸/탈), ㅓ/ㅗ.
+- **Sound** goes through one gate, `player.js`: each request (a cue, a recording, both, a word) replaces the one before, and plays only while it is the
+  current one and the screen and the window are in view, checked again each time something has loaded or ended. Leaving, another cue, part, tab or
+  language ends it; leaving while recording drops the try. During Quiet (or before the app has said that it is off) the word of a round isn't said by
+  itself: the learner presses Play, and answers after that.
 - **TTS** (`alst.tts.*`): desktop uses the webview's `speechSynthesis`; Android uses a small Kotlin plugin over
   `android.speech.tts.TextToSpeech` (the Android WebView has no `speechSynthesis`). When no voice exists for the language, the
   activity explains where to add one (macOS Spoken Content, Windows speech language packs, Android "Speech services" language

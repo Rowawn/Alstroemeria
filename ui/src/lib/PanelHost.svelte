@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { extHost, extUrl } from "./ext";
+  import { frameSound } from "./ext/frame-sound";
   import { themeVariables } from "./ext/render";
   import type { ExtInfo } from "./ext/types";
 
@@ -14,6 +15,8 @@
     onClose: () => void;
   } = $props();
 
+  // svelte-ignore state_referenced_locally
+  const sound = frameSound(ext.id);
   let frame: HTMLIFrameElement | undefined = $state();
   const panel = $derived(ext.contributes.panels.find((p) => p.id === panelId));
   const src = $derived(panel ? extUrl(ext.id, panel.entry) : "");
@@ -36,6 +39,7 @@
     }
     if (m.type !== "alst-call" || typeof m.id !== "number" || typeof m.method !== "string") return;
     try {
+      sound.check(m.method);
       const result =
         m.method === "panel.message"
           ? await extHost.panelMessage(ext, language, panelId, m.params)
@@ -51,6 +55,7 @@
     window.addEventListener("message", onMessage);
     dark.addEventListener("change", sendTheme);
     return () => {
+      sound.show(false);
       window.removeEventListener("message", onMessage);
       dark.removeEventListener("change", sendTheme);
     };

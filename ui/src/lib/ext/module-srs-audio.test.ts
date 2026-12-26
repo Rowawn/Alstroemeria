@@ -76,6 +76,21 @@ describe("module.srs audio", () => {
     audio.setMuted(true);
     expect(log).toEqual(["play b", "stop b"]);
   });
+
+  it("starts nothing while the screen is not in front, also when a countdown ends then", async () => {
+    let front = true;
+    const { createReviewAudio } = await import(/* @vite-ignore */ join(root, "extensions/module-srs/audio.js"));
+    const a = createReviewAudio({ start: (s: string) => (log.push(`play ${s}`), () => {}), mayPlay: () => front });
+    a.setMuted(false);
+    a.newSession();
+    a.autoplay("front");
+    front = false;
+    vi.advanceTimersByTime(5000);
+    a.play("pressed");
+    a.autoplay("back");
+    vi.advanceTimersByTime(5000);
+    expect(log).toEqual([]);
+  });
 });
 
 describe("module.srs mute", () => {

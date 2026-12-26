@@ -1,7 +1,7 @@
 // The SPA behind the module's "Review" tab (SPEC §11.9): decks and review, browse, stats, files, settings, and the
 // sentence-mining dialog. It talks to the host only through `alst.srs.*` (panel.js).
 import { alst } from "./panel.js";
-import { createMute, createReviewAudio } from "./audio.js";
+import { createMute, createReviewAudio, guardCard } from "./audio.js";
 
 const app = document.getElementById("app");
 const tz = -new Date().getTimezoneOffset();
@@ -116,8 +116,12 @@ async function heldBack() {
 
 // ---- review ------------------------------------------------------------------------------------
 
-/** Nothing starts to play while the learner is elsewhere in the app. */
-const autoplay = (source) => audio.autoplay(state.hidden ? null : source);
+/** Nothing plays while the learner is elsewhere in the app, or the window can't be seen. */
+const mayPlay = () => state.hidden === false && !document.hidden;
+document.addEventListener("visibilitychange", () => { if (document.hidden) audio.stop(); tellCard(); });
+/** The card's own page may sound only while Review may. */
+const cardMaySound = () => !audio.muted && mayPlay();
+const tellCard = () => cardFrame?.contentWindow?.postMessage({ type: "alst-sound", on: cardMaySound() }, "*");
 
 async function startReview(deck) {
   state.session = { deck, card: null, shown: false, last: null, shownAt: 0, done: false };
@@ -147,7 +151,7 @@ async function nextCard() {
   if (state.session !== s) return; // left Review while the card was loading
   render();
   // Anki's autoplay: the question's sound plays when the card appears.
-  autoplay(firstSound(s.card, "front"));
+  audio.autoplay(firstSound(s.card, "front"));
 }
 
 function cardDoc(card, side) {
@@ -156,7 +160,7 @@ function cardDoc(card, side) {
   const cs = getComputedStyle(document.documentElement);
   const vars = ["fg", "bg", "muted", "panel", "border", "accent"].map((n) => `--${n}:${cs.getPropertyValue(`--${n}`)}`).join(";");
   const html = fix(side === "front" ? r.front : r.back);
-  return `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>
+  return `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><script>(${guardCard})(window,${cardMaySound()})<\/script><style>
 :root{${vars}}html,body{margin:0}body{min-height:100vh;box-sizing:border-box;display:flex;flex-direction:column;padding:14px;background:var(--panel);color:var(--fg);font:20px system-ui,sans-serif;text-align:center}
 img{max-width:100%}hr{border:0;border-top:1px solid var(--border)}.alst-actions{display:grid;gap:8px;margin-top:auto;padding-top:18px}.alst-btn{display:block;box-sizing:border-box;width:100%;text-align:center;text-decoration:none;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:10px 12px;font:15px system-ui,sans-serif}${r.css}</style>
 <div class="card">${html}</div><script>
@@ -218,10 +222,13 @@ function showSpeaker({ muted, countdown }) {
 const audio = createReviewAudio({
   start(url) {
     const player = new Audio(url);
+    let stopped = false;
+    player.addEventListener("playing", () => { if (stopped) player.pause(); });
     player.play().catch(() => {});
-    return () => player.pause();
+    return () => { stopped = true; player.pause(); };
   },
-  onChange: showSpeaker,
+  mayPlay,
+  onChange: (s) => { showSpeaker(s); tellCard(); },
 });
 showSpeaker({ muted: true, countdown: 0 });
 const mute = createMute({
@@ -257,7 +264,7 @@ function viewReview() {
   frame.setAttribute("sandbox", "allow-scripts");
   frame.srcdoc = cardDoc(c, s.shown ? "back" : "front");
   // The card document must not keep the keyboard: Space and 1-4 are handled by this screen.
-  frame.addEventListener("load", () => window.focus());
+  frame.addEventListener("load", () => { window.focus(); tellCard(); });
   cardFrame = frame;
   // On the answer side the sound plays when it is there (Anki's autoplay).
   const bar = $("div", { className: "row session" }, back, $("span", { className: "grow muted" }, `${c.rendered.deck} · ${c.state.queue}`),
@@ -276,7 +283,7 @@ function showAnswer() {
   s.shown = true;
   render();
   // The sentence's audio plays with the answer.
-  autoplay(firstSound(s.card, "back"));
+  audio.autoplay(firstSound(s.card, "back"));
 }
 
 async function answer(rating) {
@@ -508,6 +515,7 @@ alst.on("language", (id) => {
 // The app keeps this screen loaded when the learner goes elsewhere: a session waits, silently, and the counts are new on return.
 alst.on("visible", (yes) => {
   state.hidden = !yes;
+  tellCard();
   if (yes) {
     mutedLoaded = mute.read();
     refreshDecks();

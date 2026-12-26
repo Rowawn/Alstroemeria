@@ -28,7 +28,9 @@ their own versions.
   had not synced yet, and undoing it no longer deletes them there. Before counting, the app syncs, and names a device it can't reach.
 - Saving a translation or a parent for a word that is still new on one device no longer takes away the status it has on another.
 - Quiet, on Home: a plan without listening or speaking, and Review without sound on this device. Audio you start yourself in a text still plays.
-  Review stays silent while it can't tell whether sound is allowed.
+  Review stays silent while it can't tell whether sound is allowed. In Practice, words of a round are then said only when you press Play.
+- Practice, Review, speech and the reader's player stop when you leave them, also when the sound was still loading and would have started later. A
+  recording in progress ends too. Imported cards with sound of their own in their template follow the speaker button.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.
 - On Android, Back goes one step back instead of closing the app, and closes an open dialog or menu first.

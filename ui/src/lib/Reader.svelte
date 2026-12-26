@@ -20,6 +20,8 @@
   import PanelHost from "./PanelHost.svelte";
   import { actionFor, allowed, findWord, focusOf, growTo, nothingFound, repeats, scrollFor, type Dir, type Kind } from "./reader-keys";
   import Shortcuts from "./Shortcuts.svelte";
+  import { screens } from "./ext/screens.svelte";
+  import { stopsWithPage } from "./stops-with-page";
   import TermEditor from "./TermEditor.svelte";
 
   let { partId, start, languages, onOpen, onBack, from }: {
@@ -138,6 +140,11 @@
     }
     if (playing) raf = requestAnimationFrame(tick);
   }
+
+  // A screen over the reader (Shadow, Dictation) has its own sound.
+  $effect(() => {
+    if (screens.overlay) untrack(() => player?.pause());
+  });
 
   function playPause() {
     if (player?.paused) void player.play().catch(() => {});
@@ -934,6 +941,7 @@
               <!-- svelte-ignore a11y_media_has_caption -->
               <video
                 bind:this={player}
+                use:stopsWithPage
                 src={mediaUrl(view.media.hash)}
                 controls
                 playsinline
@@ -952,6 +960,7 @@
               <!-- svelte-ignore a11y_media_has_caption -->
               <audio
                 bind:this={player}
+                use:stopsWithPage
                 src={mediaUrl(view.media.hash)}
                 controls
                 preload="metadata"

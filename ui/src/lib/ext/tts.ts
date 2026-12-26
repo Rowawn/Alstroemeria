@@ -36,8 +36,12 @@ export async function voices(language: string): Promise<Voice[]> {
   return (await webVoices()).filter((v) => matches(v.lang, language)).map((v) => ({ name: v.name, language: v.lang, local: v.localService }));
 }
 
+// Voices can take a while to load: speech that was stopped or replaced meanwhile must not start.
+let turn = 0;
+
 /** Speak `text`; resolves when it has been spoken (or was stopped). Rejects when the language has no voice. */
 export async function speak(text: string, language: string, rate = 1): Promise<void> {
+  const mine = ++turn;
   const r = Math.min(2, Math.max(0.3, Number(rate) || 1));
   const a = android();
   if (a) {
@@ -53,6 +57,7 @@ export async function speak(text: string, language: string, rate = 1): Promise<v
   const s = globalThis.speechSynthesis;
   if (!s) throw new Error("this device has no text to speech");
   const voice = (await webVoices()).find((v) => matches(v.lang, language));
+  if (mine !== turn) return;
   if (!voice) throw new Error(`no voice for ${language}`);
   s.cancel();
   await new Promise<void>((resolve, reject) => {
@@ -67,6 +72,7 @@ export async function speak(text: string, language: string, rate = 1): Promise<v
 }
 
 export function stop() {
+  turn++;
   android()?.stop();
   globalThis.speechSynthesis?.cancel();
 }

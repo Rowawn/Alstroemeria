@@ -60,10 +60,10 @@ export function createMute({ load, save, onChange = () => {} }) {
 }
 
 /**
- * `start(source)` begins playback and returns a function that stops it. `onChange({ muted, countdown })` is called
+ * `start(source)` begins playback and returns a function that stops it. `mayPlay()` says whether the screen is in front. `onChange({ muted, countdown })` is called
  * whenever either changes; `countdown` is the seconds left, 0 when none is running.
  */
-export function createReviewAudio({ start, onChange = () => {} }) {
+export function createReviewAudio({ start, mayPlay = () => true, onChange = () => {} }) {
   let muted = true; // until told otherwise
   let heard = false; // a sound has played this session
   let countdown = 0;
@@ -88,6 +88,7 @@ export function createReviewAudio({ start, onChange = () => {} }) {
 
   function begin(source) {
     stop();
+    if (!mayPlay()) return;
     heard = true;
     stopPlaying = start(source);
   }
@@ -109,7 +110,7 @@ export function createReviewAudio({ start, onChange = () => {} }) {
     /** A card side came up. A countdown for the side before it is dropped; `source` may be null (nothing to play). */
     autoplay(source) {
       cancelCountdown();
-      if (!source || muted) return;
+      if (!source || muted || !mayPlay()) return;
       if (heard) return begin(source);
       stop();
       countdown = COUNTDOWN_SECONDS;
@@ -128,4 +129,39 @@ export function createReviewAudio({ start, onChange = () => {} }) {
     },
     stop,
   };
+}
+
+/**
+ * Runs inside a card's own page, before the card. A template can hold `<audio autoplay>` or a script that plays or speaks: that would sound
+ * whatever the speaker button says. Nothing sounds there unless sound is `on` and the learner has just pressed something in the card.
+ * The review screen sends `{type: "alst-sound", on}` when that changes. Self-contained: it is put into the page as text.
+ */
+export function guardCard(w, on) {
+  let pressed = -Infinity;
+  const allowed = () => on && Date.now() - pressed < 1000;
+  const playing = new Set();
+  for (const name of ["pointerdown", "pointerup", "keydown"]) w.addEventListener(name, (e) => { if (e.isTrusted) pressed = Date.now(); }, true);
+  const media = w.HTMLMediaElement.prototype;
+  const play = media.play;
+  media.play = function () {
+    if (!allowed()) return Promise.reject(new w.DOMException("sound is off", "NotAllowedError"));
+    playing.add(this);
+    return play.call(this);
+  };
+  // The element's own controls and `autoplay` don't go through `play()`.
+  w.document.addEventListener("play", (e) => { allowed() ? playing.add(e.target) : e.target.pause(); }, true);
+  const speech = w.speechSynthesis;
+  if (speech) {
+    const speak = speech.speak;
+    w.SpeechSynthesis.prototype.speak = function (u) { if (allowed()) speak.call(this, u); };
+  }
+  w.AudioContext = w.webkitAudioContext = undefined;
+  w.addEventListener("message", (e) => {
+    if (e.source !== w.parent || e.data?.type !== "alst-sound") return;
+    on = e.data.on === true;
+    if (on) return;
+    for (const m of playing) m.pause();
+    playing.clear();
+    speech?.cancel();
+  });
 }

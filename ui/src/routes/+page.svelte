@@ -7,6 +7,7 @@
   import { due } from "$lib/due.svelte";
   import { extHost } from "$lib/ext";
   import { placeScreens, screenKey, type ScreenPlaces } from "$lib/ext/places";
+  import { stop as stopSpeech } from "$lib/ext/tts";
   import { closeScreen, screens } from "$lib/ext/screens.svelte";
   import type { CoreEvent, ExtInfo } from "$lib/ext/types";
   import FilePrompt from "$lib/FilePrompt.svelte";
@@ -51,6 +52,8 @@
   $effect(() => {
     void now;
     untrack(route.moved);
+    // Speech belongs to the place it was started in, also when an extension's worker started it.
+    stopSpeech();
   });
   const place = $derived(now.place);
   $effect(() => {

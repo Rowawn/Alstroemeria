@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { extHost, extUrl } from "./ext";
+  import { frameSound } from "./ext/frame-sound";
   import { themeVariables } from "./ext/render";
   import type { ExtInfo } from "./ext/types";
   import { mediaUrl } from "./api";
@@ -20,6 +21,9 @@
     nonce?: number;
   } = $props();
 
+  // svelte-ignore state_referenced_locally
+  const sound = frameSound(ext.id);
+  $effect(() => sound.show(visible));
   let frame: HTMLIFrameElement | undefined = $state();
   let ready = $state(false);
   let height = $state(0);
@@ -51,6 +55,7 @@
     }
     if (m.type !== "alst-call" || typeof m.id !== "number" || typeof m.method !== "string") return;
     try {
+      sound.check(m.method);
       const result =
         m.method === "panel.message"
           ? await extHost.panelMessage(ext, language, screenId, m.params)
@@ -66,6 +71,7 @@
     window.addEventListener("message", onMessage);
     dark.addEventListener("change", sendTheme);
     return () => {
+      sound.show(false);
       window.removeEventListener("message", onMessage);
       dark.removeEventListener("change", sendTheme);
     };

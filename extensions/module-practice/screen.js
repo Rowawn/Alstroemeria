@@ -2,9 +2,9 @@
 // It talks to the host only through panel.js.
 import { alst } from "./panel.js";
 import { buildRound, charDiff, checkDictation, pairHistory, pairKey, recordingsToDelete, summarize } from "./lib.js";
+import { createPlayer } from "./player.js";
 
 const app = document.getElementById("app");
-const player = document.getElementById("player");
 const SPACELESS = ["ja", "zh", "th", "lo", "km", "my"];
 const DEFAULTS = { mode: "listen", speed: 1, autoAdvance: false, keep: 3 };
 
@@ -22,9 +22,10 @@ const state = {
   view: "practice", activity: "shadow", error: "", notice: "",
   options: { ...DEFAULTS },
   works: null, appLanguage: "", language: "", work: null, parts: [], part: null, cueIx: 0,
+  quiet: true, // until told otherwise
   shadow: { phase: "idle", rec: null, result: null, msg: "" },
   dictation: { typed: "", replays: 0, result: null, startedAt: 0 },
-  pairs: { sets: null, set: null, round: null, ix: 0, answered: null, results: [], voiceMissing: false, busy: false },
+  pairs: { sets: null, set: null, round: null, ix: 0, answered: null, heard: false, results: [], voiceMissing: false },
   stats: null, recordings: null,
 };
 
@@ -48,7 +49,8 @@ async function loadWorks() {
 function setLanguage(id) {
   if (id === state.language) return;
   forgetRecording();
-  stopAudio();
+  silence();
+  state.shadow = { phase: "idle", rec: null, result: null, msg: "" };
   Object.assign(state, { language: id, work: null, parts: [], part: null, cueIx: 0, error: "" });
   Object.assign(state.pairs, { sets: null, set: null, round: null, ix: 0, answered: null, results: [], voiceMissing: false });
 }
@@ -62,6 +64,7 @@ async function openWork(workId, partId) {
 
 async function openPart(partId) {
   forgetRecording();
+  silence();
   state.part = partId ? await alst.library.part(partId) : null;
   state.cueIx = 0;
   state.shadow = { phase: "idle", rec: null, result: null, msg: "" };
@@ -85,36 +88,31 @@ function gotoCue(ix) {
   state.cueIx = Math.max(0, Math.min(n - 1, ix));
   state.shadow = { phase: "idle", rec: null, result: null, msg: "" };
   state.dictation = { typed: "", replays: 0, result: null, startedAt: Date.now() };
-  stopAudio();
+  silence();
   render();
 }
 
 // ---- audio -----------------------------------------------------------------------------------------
 
-let playToken = 0;
-function stopAudio() {
-  playToken++;
-  player.pause();
-}
+let visible = false; // the app says when this screen is in front
+let visit = 0; // changes when the learner goes elsewhere, in this screen or in the app
+const sound = createPlayer({
+  media: document.getElementById("player"),
+  speak: ({ text, language, rate }) => alst.tts.speak(text, { language, rate }),
+  hush: () => void alst.tts.stop().catch(() => {}),
+  mayPlay: () => visible && !document.hidden,
+});
 
-/** Play `[from, to)` of a media file; resolves when it ends (or is stopped). */
-function playRange(url, from, to, rate) {
-  const token = ++playToken;
-  return new Promise((resolve) => {
-    player.pause();
-    player.src = url;
-    const done = () => { player.removeEventListener("timeupdate", check); player.removeEventListener("ended", done); resolve(); };
-    const check = () => { if (token !== playToken || (to != null && player.currentTime * 1000 >= to)) { if (token === playToken) player.pause(); done(); } };
-    player.addEventListener("loadedmetadata", () => { player.currentTime = from / 1000; player.playbackRate = rate; player.play().catch(done); }, { once: true });
-    player.addEventListener("timeupdate", check);
-    player.addEventListener("ended", done);
-    player.addEventListener("error", done, { once: true });
-    player.load();
-  });
+/** What was asked for no longer counts: nothing plays, and nothing that is still loading will. */
+function silence() {
+  visit++;
+  sound.stop();
 }
+document.addEventListener("visibilitychange", () => { if (document.hidden) silence(); });
+window.addEventListener("pagehide", silence);
 
-const playNative = (rate = state.options.speed) => playRange(alst.mediaUrl(state.part.mediaHash), Math.max(0, cue().start - 80), cue().end + 120, rate);
-const playRecording = (id) => playRange(alst.recordingUrl(id), 0, null, 1);
+const native = (rate = state.options.speed) => ({ url: alst.mediaUrl(state.part.mediaHash), from: Math.max(0, cue().start - 80), to: cue().end + 120, rate });
+const own = (id) => ({ url: alst.recordingUrl(id) });
 
 // ---- shadowing -------------------------------------------------------------------------------------
 
@@ -126,27 +124,40 @@ async function shadowRecord(alongside) {
     state.shadow = { phase: "idle", rec: null, result: null, msg: "This line has no time of its own in the audio. Take another one." };
     return render();
   }
-  state.shadow = { phase: "recording", rec: null, result: null, msg: "" };
+  const { work, part } = state;
+  const language = state.language;
+  // Another cue, part or language, or leaving while it records, puts something else in `state.shadow`: this try is then dropped.
+  let mine = (state.shadow = { phase: "recording", rec: null, result: null, msg: "" });
+  const next = (shadow) => { if (state.shadow === mine) mine = state.shadow = shadow; };
   render();
   const started = Date.now();
-  const recording = alst.ui.record({ maxMs: Math.min(60000, dur * 2 + 3000), source: { workId: state.work.id, partId: state.part.id, cueKey: key, cue: { start: c.start, end: c.end, a: c.a } } });
-  if (alongside) setTimeout(() => playNative().catch(() => {}), 350);
+  const recording = alst.ui.record({ maxMs: Math.min(60000, dur * 2 + 3000), source: { workId: work.id, partId: part.id, cueKey: key, cue: { start: c.start, end: c.end, a: c.a } } });
+  if (alongside) void sound.run([{ wait: 350 }, native()]);
   let rec;
-  try { rec = await recording; } finally { stopAudio(); }
+  try {
+    rec = await recording;
+  } catch (e) {
+    if (state.shadow !== mine) return;
+    sound.stop();
+    next({ phase: "idle", rec: null, result: null, msg: "" });
+    throw e;
+  }
+  if (state.shadow !== mine) return void alst.audio.recordings.delete(rec.recordingId).catch(() => {});
+  sound.stop();
   const used = Date.now() - started;
-  state.shadow = { phase: "analysing", rec, result: null, msg: "" };
+  next({ phase: "analysing", rec, result: null, msg: "" });
   render();
-  const result = await alst.audio.compare({ native: { media: state.part.mediaHash, from: c.start, to: c.end }, user: { recording: rec.recordingId } });
-  state.shadow = { phase: "done", rec, result, msg: result ? "" : "No speech was heard in one of the recordings. Try again a little closer to the microphone." };
+  const result = await alst.audio.compare({ native: { media: part.mediaHash, from: c.start, to: c.end }, user: { recording: rec.recordingId } });
+  next({ phase: "done", rec, result, msg: result ? "" : "No speech was heard in one of the recordings. Try again a little closer to the microphone." });
   if (result) {
-    await alst.call("events.emit", { type: "shadow", payload: { workId: state.work.id, partId: state.part.id, cue: { start: c.start, end: c.end }, scores: { intonation: result.intonation, rhythm: result.rhythm, overall: result.overall }, ms: used }, language: state.language });
+    await alst.call("events.emit", { type: "shadow", payload: { workId: work.id, partId: part.id, cue: { start: c.start, end: c.end }, scores: { intonation: result.intonation, rhythm: result.rhythm, overall: result.overall }, ms: used }, language });
   }
   // Keep the newest few recordings of this cue.
   const list = await alst.audio.recordings.list();
   // "None" still keeps the one just made, until the user leaves the cue (see `forgetRecording`).
-  for (const id of recordingsToDelete(list, key, Math.max(1, state.options.keep), { partId: state.part.id, a: c.a })) await alst.audio.recordings.delete(id);
+  for (const id of recordingsToDelete(list, key, Math.max(1, state.options.keep), { partId: part.id, a: c.a })) await alst.audio.recordings.delete(id);
   render();
-  if (result && state.options.autoAdvance && state.cueIx < cues().length - 1) setTimeout(() => gotoCue(state.cueIx + 1), 1500);
+  if (result && state.options.autoAdvance) setTimeout(() => { if (state.shadow === mine && state.cueIx < cues().length - 1) gotoCue(state.cueIx + 1); }, 1500);
 }
 
 function drawChart(canvas, r) {
@@ -199,10 +210,10 @@ function shadowView() {
     $("p", { className: "cue" }, cueText(c)),
     $("p", { className: "muted" }, o.mode === "along" ? "Speak along: recording starts with the audio. Headphones help." : "Listen, then repeat: play the cue, then record yourself."),
     $("div", { className: "row" },
-      $("button", { on: { click: guard(() => playNative()) } }, "▶ Play"),
+      $("button", { on: { click: guard(() => sound.run([native()])) } }, "▶ Play"),
       $("button", { className: "primary", disabled: s.phase === "recording" || s.phase === "analysing", on: { click: guard(() => shadowRecord(o.mode === "along")) } }, o.mode === "along" ? "● Play and record" : "● Record"),
-      s.rec && $("button", { on: { click: guard(() => playRecording(s.rec.recordingId)) } }, "▶ Yours"),
-      s.rec && $("button", { on: { click: guard(async () => { await playNative(); await playRecording(s.rec.recordingId); }) } }, "▶ Both"),
+      s.rec && $("button", { on: { click: guard(() => sound.run([own(s.rec.recordingId)])) } }, "▶ Yours"),
+      s.rec && $("button", { on: { click: guard(() => sound.run([native(), own(s.rec.recordingId)])) } }, "▶ Both"),
     ),
     s.phase === "analysing" && $("p", { className: "muted" }, "Comparing…"),
     s.msg && $("p", { className: "muted" }, s.msg),
@@ -238,8 +249,8 @@ function dictationView() {
   return [
     $("p", { className: "muted" }, "Listen, type what you hear, then check. Punctuation, case and width are ignored."),
     $("div", { className: "row" },
-      $("button", { className: "primary", on: { click: guard(async () => { d.replays++; render(); await playNative(); }) } }, `▶ Play${d.replays ? ` (played ${d.replays}×)` : ""}`),
-      $("button", { on: { click: guard(() => playNative(0.75)) } }, "▶ Slower"),
+      $("button", { className: "primary", on: { click: guard(async () => { d.replays++; render(); await sound.run([native()]); }) } }, `▶ Play${d.replays ? ` (played ${d.replays}×)` : ""}`),
+      $("button", { on: { click: guard(() => sound.run([native(0.75)])) } }, "▶ Slower"),
     ),
     $("textarea", { rows: 3, value: d.typed, disabled: !!r, placeholder: "Type what you heard", lang: state.language, autofocus: true, on: { input: (e) => { d.typed = e.target.value; }, keydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !r) { e.preventDefault(); guard(dictationCheck)(); } } } }),
     !r ? $("button", { className: "primary", disabled: !d.typed.trim(), on: { click: guard(dictationCheck) } }, "Check") : [
@@ -264,6 +275,7 @@ async function loadPairs() {
 
 async function startRound(set) {
   const p = state.pairs;
+  const mine = visit;
   const events = await alst.call("events.query", { type: "module.practice/pairs", limit: 1000 });
   p.set = set;
   p.round = buildRound(set.id, set.items, pairHistory(events));
@@ -271,17 +283,25 @@ async function startRound(set) {
   p.answered = null;
   p.results = [];
   p.voiceMissing = false;
-  render();
-  await speakPair();
+  await showWord(mine);
 }
 
-async function speakWord(word, which) {
+/** A new word speaks by itself, but not during Quiet, nor when the learner has gone elsewhere since. */
+async function showWord(mine = visit) {
+  state.pairs.heard = !state.quiet && mine === visit;
+  render();
+  if (state.pairs.heard) await speakPair();
+}
+
+async function speakWords(...which) {
   const p = state.pairs;
   const item = p.round[p.ix];
-  const audio = which === "a" ? item.audioA : item.audioB;
-  if (audio) return playRange(p.set.baseUrl + audio, 0, null, 1);
+  const steps = which.map((w) => {
+    const audio = w === "a" ? item.audioA : item.audioB;
+    return audio ? { url: p.set.baseUrl + audio } : { text: item[w], language: state.language, rate: 0.9 };
+  });
   try {
-    await alst.tts.speak(word, { language: state.language, rate: 0.9 });
+    await sound.run(steps);
   } catch (e) {
     p.voiceMissing = true;
     render();
@@ -290,14 +310,18 @@ async function speakWord(word, which) {
 }
 
 const speakPair = guard(async () => {
-  const item = state.pairs.round[state.pairs.ix];
-  await speakWord(item[item.play], item.play);
+  const p = state.pairs;
+  if (!p.heard) {
+    p.heard = true;
+    render();
+  }
+  await speakWords(p.round[p.ix].play);
 });
 
 const answer = guard(async (choice) => {
   const p = state.pairs;
   const item = p.round[p.ix];
-  if (p.answered) return;
+  if (p.answered || !p.heard) return;
   const correct = choice === item.play;
   p.answered = { choice, correct };
   p.results.push(correct);
@@ -328,18 +352,19 @@ function pairsView() {
     const word = item[which];
     const gloss = item[which === "a" ? "glossA" : "glossB"];
     const cls = !a ? "" : which === item.play ? "right" : a.choice === which ? "wrong" : "";
-    return $("button", { className: `choice ${cls}`, disabled: !!a, on: { click: () => answer(which) } }, $("span", { className: "word", lang: state.language }, word), a && gloss && $("small", {}, gloss));
+    return $("button", { className: `choice ${cls}`, disabled: !!a || !p.heard, on: { click: () => answer(which) } }, $("span", { className: "word", lang: state.language }, word), a && gloss && $("small", {}, gloss));
   };
   return [
     $("p", { className: "muted" }, `${p.ix + 1} of ${p.round.length} · ${p.set.title}`),
     p.voiceMissing && $("p", { className: "error" }, "This device has no voice for this language. Add one: macOS Spoken Content, Windows speech language packs, Android Settings → Speech services → language data."),
-    $("div", { className: "row" }, $("button", { on: { click: speakPair } }, "▶ Play again")),
+    !p.heard && $("p", { className: "muted" }, state.quiet ? "Quiet is on: words don't play by themselves. Press Play to hear this one." : "Press Play to hear the word."),
+    $("div", { className: "row" }, $("button", { className: p.heard ? "" : "primary", on: { click: speakPair } }, p.heard ? "▶ Play again" : "▶ Play")),
     $("div", { className: "choices" }, choiceBtn("a"), choiceBtn("b")),
     a && [
       $("p", { className: a.correct ? "ok" : "bad" }, a.correct ? "Correct" : `It was ${item[item.play]}`),
       $("div", { className: "row" },
-        $("button", { on: { click: guard(async () => { await speakWord(item.a, "a"); await speakWord(item.b, "b"); }) } }, "▶ Hear both"),
-        $("button", { className: "primary", on: { click: () => { p.ix++; p.answered = null; render(); if (p.ix < p.round.length) speakPair(); } } }, p.ix + 1 < p.round.length ? "Next" : "Finish"),
+        $("button", { on: { click: guard(() => speakWords("a", "b")) } }, "▶ Hear both"),
+        $("button", { className: "primary", on: { click: () => { p.ix++; p.answered = null; p.ix < p.round.length ? showWord() : render(); } } }, p.ix + 1 < p.round.length ? "Next" : "Finish"),
       ),
     ],
   ];
@@ -424,7 +449,7 @@ function practiceView() {
   const tabs = [["shadow", "Shadowing"], ["dictation", "Dictation"], ["pairs", "Minimal pairs"]];
   const needsMaterial = state.activity !== "pairs";
   return [
-    $("div", { className: "row tabs" }, ...tabs.map(([id, t]) => $("button", { className: state.activity === id ? "on" : "", on: { click: guard(async () => { state.activity = id; if (id === "pairs" && !state.pairs.sets) await loadPairs(); render(); }) } }, t))),
+    $("div", { className: "row tabs" }, ...tabs.map(([id, t]) => $("button", { className: state.activity === id ? "on" : "", on: { click: guard(async () => { silence(); state.activity = id; if (id === "pairs" && !state.pairs.sets) await loadPairs(); render(); }) } }, t))),
     pickerView(needsMaterial),
     needsMaterial && state.part && cues().length ? [cueNav(), state.activity === "shadow" ? shadowView() : dictationView()] : null,
     state.activity === "pairs" ? pairsView() : null,
@@ -434,7 +459,7 @@ function practiceView() {
 
 function nav() {
   const tabs = [["practice", "Practice"], ["stats", "Stats"], ["settings", "Settings"]];
-  return $("nav", {}, ...tabs.map(([id, t]) => $("button", { className: state.view === id ? "on" : "", on: { click: guard(async () => { state.view = id; stopAudio(); if (id === "stats") await loadStats(); if (id === "settings") await loadRecordings(); render(); }) } }, t)));
+  return $("nav", {}, ...tabs.map(([id, t]) => $("button", { className: state.view === id ? "on" : "", on: { click: guard(async () => { state.view = id; silence(); if (id === "stats") await loadStats(); if (id === "settings") await loadRecordings(); render(); }) } }, t)));
 }
 
 function render() {
@@ -451,7 +476,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (!state.part || !cue()) return;
-  if (e.key === " ") { e.preventDefault(); guard(() => playNative())(); }
+  if (e.key === " ") { e.preventDefault(); guard(() => sound.run([native()]))(); }
   else if (e.key === "r" && state.activity === "shadow") guard(() => shadowRecord(state.options.mode === "along"))();
   else if (e.key === "ArrowRight") gotoCue(state.cueIx + 1);
   else if (e.key === "ArrowLeft") gotoCue(state.cueIx - 1);
@@ -460,6 +485,7 @@ document.addEventListener("keydown", (e) => {
 // A cue action in the reader opens this screen at that cue.
 alst.on("open", guard(async (p) => {
   if (!p) return;
+  silence();
   await loadWorks();
   state.view = "practice";
   state.activity = p.mode === "dictation" ? "dictation" : "shadow";
@@ -487,10 +513,15 @@ alst.on("language", guard(async (id) => {
 }));
 
 // The app keeps this screen loaded when the learner goes elsewhere: it falls silent, and looks for new material on return.
+alst.on("quiet", (on) => { state.quiet = on !== false; });
 alst.on("visible", guard(async (yes) => {
-  if (!yes) {
-    stopAudio();
-    await alst.tts.stop();
+  visible = yes === true;
+  if (!visible) {
+    silence();
+    if (state.shadow.phase === "recording") { // the app ends the recording
+      state.shadow = { phase: "idle", rec: null, result: null, msg: "" };
+      render();
+    }
   } else if (state.works) {
     await loadWorks();
     if (state.view === "practice" && !state.part) render();
