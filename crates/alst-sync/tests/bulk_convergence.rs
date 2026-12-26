@@ -103,6 +103,7 @@ fn a_sweep_keeps_what_an_unsynced_device_had_marked_and_undo_too() {
                 hand(phone, "ser", 98);
                 hand(phone, "saber", 99);
                 translate(phone, "gato", "cat"); // New, with a translation
+                std::thread::sleep(std::time::Duration::from_millis(2)); // or the phone's clock may be ahead
                 let batch = mark(mac, &["casa", "perro", "ser", "saber", "gato", "nuevo"], log);
                 if !undo_first {
                     settle(&st);
