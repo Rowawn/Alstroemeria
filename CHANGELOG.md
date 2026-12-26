@@ -24,6 +24,9 @@ their own versions.
 - Fix timing: when the text of a podcast, video or audiobook doesn't match its sound, press "Fix timing" at the player (on a phone, on the sentence
   being played), listen, and press "Starts now" on a sentence when you hear it begin. It and everything after it move along; what comes
   before stays. It can be undone, step by step, and reaches your other devices.
+- Marking many words at once (the quick check, a list, or finishing a text) no longer changes words you had given a status on a device that
+  had not synced yet, and undoing it no longer deletes them there. Before counting, the app syncs, and names a device it can't reach.
+- Saving a translation or a parent for a word that is still new on one device no longer takes away the status it has on another.
 - Quiet, on Home: a plan without listening or speaking, and Review without sound on this device. Audio you start yourself in a text still plays.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.

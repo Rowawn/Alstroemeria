@@ -556,6 +556,26 @@ pub fn handle_status_change(store: &mut Store, term_id: &str, to: i64, words: &d
     Ok(())
 }
 
+/// After a sync, in `linked` mode: release cards that the status link suspended here or elsewhere while a form of their word is being
+/// learned, which its status now says. Returns how many. Every device does it; all write the same value.
+pub fn release_learned(store: &mut Store) -> Result<usize> {
+    if settings(store)?.status_link != StatusLink::Linked {
+        return Ok(0);
+    }
+    let cards: Vec<String> = {
+        let mut stmt = store.read_conn().prepare(
+            "SELECT c.id FROM cards c LEFT JOIN notes n ON n.id = c.note_id
+             WHERE c.deleted = 0 AND c.suspended = 2 AND (c.note_id IS NULL OR n.deleted = 0)
+               AND COALESCE(c.concept_id, n.concept_id) IN (SELECT concept_id FROM terms WHERE deleted = 0 AND status BETWEEN 1 AND 5)",
+        )?;
+        stmt.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
+    };
+    for card in &cards {
+        store.srs_update("cards", card, &[("suspended", i(0))])?;
+    }
+    Ok(cards.len())
+}
+
 /// A concept card ready to show (SPEC §11.4).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

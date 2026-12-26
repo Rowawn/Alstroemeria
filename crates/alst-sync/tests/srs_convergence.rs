@@ -336,3 +336,49 @@ proptest! {
         prop_assert!(left.is_empty(), "cards without their word: {:?}", left);
     }
 }
+
+/// SPEC §9.10: one device marks a word known, which suspends its card; the other was learning it meanwhile. The word is being
+/// learned on both, so its card is in review on both.
+#[test]
+fn a_card_comes_back_when_its_word_turns_out_to_be_learned_elsewhere() {
+    let st: Vec<Mutex<Store>> = (0..2).map(|_| Mutex::new(Store::open_in_memory().unwrap())).collect();
+    let rounds = || {
+        for _ in 0..2 {
+            assert!(session(&st, 0, 1, None, 500) && session(&st, 1, 0, None, 500));
+            for s in &st {
+                concept::release_learned(&mut s.lock().unwrap()).unwrap();
+            }
+        }
+    };
+    let status = |d: usize, to: i64| {
+        let mut s = st[d].lock().unwrap();
+        let id = s.save_term("es", "casa", "casa", 1, &TermPatch { status: Some(to), translation: Some("house".into()), ..Default::default() }).unwrap().id;
+        concept::handle_status_change(&mut s, &id, to, &NoDictionary).unwrap();
+        id
+    };
+    let id = status(0, 1);
+    let card = concept::add_term(&mut st[0].lock().unwrap(), &id, false, &NoDictionary).unwrap().remove(0);
+    status(0, 0);
+    rounds();
+    status(0, 2); // the phone, on its own
+    {
+        let mut mac = st[1].lock().unwrap();
+        let made = mac.mark_new_terms("es", &[("casa".into(), "casa".into(), 1)], 99, alst_core::MarkLog::Batch("sweep")).unwrap();
+        assert_eq!(made.count, 1);
+        concept::handle_status_change(&mut mac, &id, 99, &NoDictionary).unwrap();
+    }
+    let suspended = |d: usize| -> i64 { st[d].lock().unwrap().read_conn().query_row("SELECT suspended FROM cards WHERE id = ?1", [&card], |r| r.get(0)).unwrap() };
+    assert_eq!(suspended(1), 2);
+    rounds();
+    let now = |d: usize| st[d].lock().unwrap().get_term(&id).unwrap().status;
+    assert_eq!([0, 1].map(|d| (now(d), suspended(d))), [(2, 0); 2]);
+    rounds();
+    let still = dump(&st[0]);
+    assert_eq!(dump(&st[1]), still);
+    rounds();
+    assert_eq!((dump(&st[0]), dump(&st[1])), (still.clone(), still));
+    // By hand: known means suspended, here too.
+    status(0, 99);
+    rounds();
+    assert_eq!([suspended(0), suspended(1)], [2, 2]);
+}

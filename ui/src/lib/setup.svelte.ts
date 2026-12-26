@@ -1,6 +1,7 @@
 // The setup of known words (SPEC §3.4): a quick check, a sweep through pages of words, or a pasted list, then a preview. Nothing is
 // saved before `save`. What was answered stays here while the window is closed, until the app is.
 import { api, type SetupState, type WordAnswer, type WordEstimate, type WordPage, type WordPick, type WordPreview } from "./api";
+import { catchUp, type SyncPeer } from "./sync.svelte";
 
 export type Stage = "start" | "check" | "estimate" | "sweep" | "paste" | "preview";
 /** Home offers the setup while a language has fewer words with a status than this. */
@@ -23,6 +24,10 @@ export class Setup {
   unknown = $state.raw<ReadonlySet<string>>(new Set());
   text = $state("");
   preview = $state.raw<WordPreview | null>(null);
+  /** Paired devices whose words this one may not have yet, as of the preview. */
+  behind = $state.raw<SyncPeer[]>([]);
+  /** Waiting for the paired devices. */
+  syncing = $state(false);
   /** What the last save or undo did. */
   done = $state("");
   error = $state("");
@@ -43,7 +48,7 @@ export class Setup {
     } catch (e) {
       this.error = String(e);
     } finally {
-      this.busy = this.reading = false;
+      this.busy = this.reading = this.syncing = false;
     }
   }
 
@@ -172,6 +177,10 @@ export class Setup {
   review = (from: "sweep" | "paste") =>
     this.step(async () => {
       this.from = from;
+      // First what the other devices have, so that the numbers are right.
+      this.syncing = true;
+      this.behind = await catchUp();
+      this.syncing = false;
       this.preview = await api.setupPreview(this.language, this.pick);
       this.stage = "preview";
     });

@@ -1,9 +1,10 @@
 //! Store API for sync (SPEC §9.2): the vector clock, ordered change and event streams, and `apply`,
 //! which merges a remote batch into `_changes` and rebuilds the touched rows from it.
 
+use crate::bulk::Settler;
 use crate::store::Store;
 use crate::{Error, Result, hlc};
-use rusqlite::{Connection, Transaction, params, types::Value};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -326,7 +327,24 @@ impl Store {
         for (tbl, row) in pending {
             if !rows.contains(&(tbl.clone(), row.clone())) && materialize(&tx, &self.tables, &tbl, &row)? {
                 tx.execute("DELETE FROM local_sync_pending WHERE tbl = ?1 AND row_id = ?2", params![tbl, row])?;
-                touched.insert(tbl);
+                touched.insert(tbl.clone());
+                rows.insert((tbl, row));
+            }
+        }
+        // Words marked in bulk by a device that didn't know of another's status (SPEC §9.10).
+        let mut terms: BTreeSet<String> = batch.events.iter().filter(|e| e.subject_type.as_deref() == Some("term")).filter_map(|e| e.subject_id.clone()).collect();
+        for (tbl, row) in &rows {
+            if tbl == "terms" {
+                terms.insert(row.clone());
+            } else if tbl == "term_parents" {
+                let ends = tx.prepare_cached("SELECT term_id, parent_id FROM term_parents WHERE id = ?1")?.query_row([row], |r| Ok([r.get(0)?, r.get(1)?])).optional()?;
+                terms.extend(ends.into_iter().flatten());
+            }
+        }
+        let mut words = Settler::new(&tx);
+        for id in &terms {
+            if words.settle(id)? {
+                touched.insert("terms".to_string());
             }
         }
         tx.commit()?;

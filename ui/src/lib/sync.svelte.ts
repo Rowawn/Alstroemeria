@@ -41,13 +41,31 @@ export const syncApi = {
   pairByCode: (siteId: string | null, address: string | null) => invoke<Paired>("pair_by_code", { siteId, address }),
   pairByQr: (text: string) => invoke<Paired>("pair_by_qr", { text }),
   pairAnswer: (accept: boolean) => invoke<void>("pair_answer", { accept }),
-  /** Resolves when the sync is over. */
-  syncNow: (siteId?: string) => invoke<SyncAnswer[]>("sync_now", { siteId: siteId ?? null }),
+  /** Resolves when the sync is over. `quiet`: the user didn't ask, so a device that is away is no error. */
+  syncNow: (siteId?: string, quiet = false) => invoke<SyncAnswer[]>("sync_now", { siteId: siteId ?? null, quiet }),
   unpair: (siteId: string) => invoke<void>("unpair", { siteId }),
   setMediaPolicy: (siteId: string, policy: MediaPolicy) => invoke<void>("set_media_policy", { siteId, policy }),
   setPeerAddr: (siteId: string, address: string) => invoke<void>("set_peer_addr", { siteId, address }),
   downloadMedia: (hash: string) => invoke<boolean>("download_media", { hash }),
 };
+
+/** Longest wait for the devices before a step that is better done with their data. */
+const PATIENCE = 8000;
+const RECENT = 60_000;
+
+/** Try to sync with every paired device that didn't just now. Returns those that couldn't be reached, soon and without an error. */
+export async function catchUp(): Promise<SyncPeer[]> {
+  const behind = async () => (await syncApi.overview()).peers.filter((p) => !p.lastSeen || Date.now() - p.lastSeen > RECENT);
+  try {
+    if (!(await behind()).length) return [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([syncApi.syncNow(undefined, true).catch(() => {}), new Promise((done) => (timer = setTimeout(done, PATIENCE)))]);
+    clearTimeout(timer);
+    return await behind();
+  } catch {
+    return []; // sync isn't running at all: there is no device to name
+  }
+}
 
 /** Reactive sync state. `tick` increments whenever synced data changed here, so views reload with `$effect`. */
 class SyncState {

@@ -81,9 +81,16 @@ impl Observer for Obs {
                 // A parent set on the other device takes the word's card along here too (SPEC §11.4).
                 if let Some(state) = c.state()
                     && let Ok(mut store) = state.store()
-                    && let Err(e) = alst_srs::link::follow_parents(&mut store)
                 {
-                    eprintln!("cards: {e}");
+                    if let Err(e) = alst_srs::link::follow_parents(&mut store) {
+                        eprintln!("cards: {e}");
+                    }
+                    // A word marked known here may turn out to be one that is learned there (SPEC §9.10).
+                    match alst_srs::concept::release_learned(&mut store) {
+                        Ok(0) => {}
+                        Ok(_) => drop(c.app.emit("sync://applied", ["cards"])),
+                        Err(e) => eprintln!("cards: {e}"),
+                    }
                 }
                 reconcile(&c)
             });
@@ -507,9 +514,10 @@ pub struct SyncAnswer {
     message: Option<String>,
 }
 
-/// "Sync now": one device, or all paired devices, at once. Answers when all are done.
+/// "Sync now": one device, or all paired devices, at once. Answers when all are done. `quiet`: the user did not ask for it, so a
+/// device that is away is no error.
 #[tauri::command]
-pub async fn sync_now(state: State<'_, AppState>, site_id: Option<String>) -> Res<Vec<SyncAnswer>> {
+pub async fn sync_now(state: State<'_, AppState>, site_id: Option<String>, quiet: Option<bool>) -> Res<Vec<SyncAnswer>> {
     let c = ctx(&state)?;
     let mut devices: Vec<(String, String)> = peers::list_peers(&*state.store()?).map_err(err)?.into_iter().map(|p| (p.site_id, p.name)).collect();
     if let Some(only) = site_id {
@@ -518,7 +526,7 @@ pub async fn sync_now(state: State<'_, AppState>, site_id: Option<String>) -> Re
     let answer = move || {
         std::thread::scope(|sc| {
             let c = &c;
-            let runs: Vec<_> = devices.iter().map(|(site, name)| (name, sc.spawn(move || c.sync(site, true)))).collect();
+            let runs: Vec<_> = devices.iter().map(|(site, name)| (name, sc.spawn(move || c.sync(site, !quiet.unwrap_or(false))))).collect();
             runs.into_iter()
                 .map(|(name, run)| SyncAnswer { name: name.clone(), message: run.join().unwrap_or(Err(Failure::Storage)).err().map(|f| f.message(name)) })
                 .collect()

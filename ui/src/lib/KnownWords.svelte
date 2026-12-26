@@ -248,6 +248,12 @@
             {#if p.repeated}<li><strong>{n(p.repeated)}</strong> {p.repeated === 1 ? "word is" : "words are"} there more than once.</li>{/if}
           {/if}
           {#if p.already}<li><strong>{n(p.already)}</strong> already {p.already === 1 ? "has" : "have"} a status and {p.already === 1 ? "is" : "are"} not changed.</li>{/if}
+          {#each s.behind as d (d.siteId)}
+            <li>
+              <strong>{d.name}</strong> {d.lastSeen ? `last synced on ${day(d.lastSeen)}` : "has not synced yet"} and can’t be reached now. Words you marked there keep
+              their status, but may be counted here. To count them right, open the app there and go back a step.
+            </li>
+          {/each}
           <li>No review cards are made. You can undo all of it here later, or change any word in the reader.</li>
         </ul>
         <div class="row">
@@ -255,6 +261,7 @@
           <button disabled={s.busy} onclick={() => (s.stage = s.from)}>Back</button>
         </div>
       {/if}
+      {#if s.syncing}<p class="small muted" role="status">Syncing with your other devices first…</p>{/if}
       {#if problem}<p class="error" role="alert">{problem}</p>{/if}
       <input bind:this={listPicker} type="file" accept=".txt,.csv,.tsv,.zip,text/plain" hidden onchange={picked(useList)} />
       <input bind:this={wordPicker} type="file" accept=".txt,.csv,.tsv,text/plain" hidden onchange={picked(readWords)} />

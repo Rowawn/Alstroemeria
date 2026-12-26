@@ -188,8 +188,11 @@ nothing. Commands: `src-tauri/src/setup.rs`. Logic: `alst_text::{vocab, wordlist
 - **Preview** before saving: how many words, how many of them were never shown (with the rarest and an estimate of how many the learner may
   not know), how many keep the status they have, how many stay New, what was left out. The save works all of this out again itself.
 - **Saving** is one transaction and gives a status only to New words (§4.3 `terms.marked`); it makes no cards. The window lists this device's
-  batches that can be undone, whenever they were made; undo makes the words New again except those changed since.
-  10,000 words on a Mac (release build): save 0.8 s, undo 0.8 s, sync 1.5 s in 40 messages of about 320 kB.
+  batches that can be undone, whenever they were made; undo makes the words New again except those changed since and those with a
+  status from another device (§9.10).
+  10,000 words on a Mac (release build): save 0.9 s, undo 1 s, sync 2 s in 50 messages of about 330 kB, at most 0.15 s for one.
+- **Other devices:** before the preview counts, the app syncs with paired devices that didn't sync within the last minute, for at most 8 s
+  (`catchUp`). The preview names those it couldn't reach and when they last synced; the learner can go on. Without paired devices nothing of this shows.
 
 ## 4. Data model
 
@@ -253,6 +256,7 @@ Append-only, never updated. It records what happened, so future modules (statist
 | `term.status` | `{from, to}`; undoing "mark remaining new words as known" writes `{from: 99, to: 0}` for each word taken back (M12). "New" is what the reader shows as New: a word without a term or with status 0 (a dictionary form saved as a parent, a word from a pack). Undo returns each to that, except terms changed since |
 | `terms.marked` | `{count, to, source: "sweep"\|"list", first}`: many words marked at once (§3.4). Only words that had a term or a card before get a `term.status` too. The batch has a time stamp for every 250 words, so that sync doesn't send it as one message; `first` is the first of them, and the event has the last |
 | `terms.unmarked` | `{count, batch}`: that batch undone; `batch` is its last time stamp. Listeners in the app get these two events and only the `term.status` of words with a card |
+| `terms.bulk`, `term.marked`, `term.unmarked`, `term.deleted` | bookkeeping for §9.10; not sent to listeners, and in `events.query` only when asked for by name |
 | `term.lookup` | `{source: "popup"|"dict", dict_id}` |
 | `part.read` | `{words_read, unknown_count, duration_ms}` |
 | `media.listen` | `{part_id, seconds}` |
@@ -1003,7 +1007,7 @@ batch (remote sites). It is never derived from `_changes`, because superseded en
 | `next_batch(cursor, max_rows)` | what a session sends: `changes_since` and `events_since` cut at the **same** `(hlc, site)` key (the earlier of the two streams' last keys), so a peer that has applied a batch has everything at or below that key from both streams. Sending the streams separately would let the vector skip an event whose change batch arrived first. The cursor advances by what was sent. |
 | `apply(batch)` | one transaction: for each entry, upsert into `_changes` if `(hlc, site)` beats the stored one; insert events whose id is new; advance `local_sync_clock`; `hlc.recv(max hlc)`; then **materialize** every touched row (below). Returns the set of touched tables. |
 
-**Materialize:** `_changes` is the source of truth; tables are rebuilt from it. For a touched row: if it
+**Materialize:** `_changes` is the source of truth; tables are rebuilt from it (for `status` and `deleted` of terms, with the events: §9.10). For a touched row: if it
 exists, `UPDATE` the columns whose winning value changed; if not, `INSERT` it when every `NOT NULL`
 column without a default has an entry, otherwise add it to `local_sync_pending` and retry at the end of
 every later `apply`. Foreign keys are switched off for the duration of `apply` (not just deferred): a link may arrive in an
@@ -1062,7 +1066,7 @@ Property tests (`proptest`) on in-memory stores over an in-memory transport: N =
 random writes (create, edit, delete, revive, the same natural key created on several devices) interleaved
 with random pairwise sessions, some cut off mid-batch. After a final round of full syncs, every device has
 identical synced tables, identical `_changes` and identical `events`. Also: syncing twice changes nothing,
-and the order of sessions does not matter.
+and the order of sessions does not matter. `bulk_convergence.rs` does the same for §9.10 and checks each word's status against the events.
 
 ### 9.6 Assets: media, dictionaries, extension packages
 
@@ -1116,6 +1120,30 @@ happened and what to do. Logs get `Failure::code`, never device names or address
   sleeping device; then an empty packet to the mDNS group, which needs nobody to be there, tells the two apart. Android's state also shows as
   a notice in Devices.
 - "Sync now" (`sync_now`) returns when the sync is over, with one answer per device.
+
+### 9.10 Words marked in bulk (M12, `alst_core::bulk`)
+
+A sweep, a list and "mark the rest known" mean the words that were New on the device that did it. The column clocks alone would let
+them beat an earlier status that another device had not synced yet, and undo would delete the word there. So:
+
+- **What is recorded:** each time stamp of a bulk write, marking or undoing, has a `terms.bulk` event `{undo, seen}`; `seen` is the device's vector
+  (§9.2). A later clock alone doesn't show that a write was seen. Every word has an event at that stamp too: `term.status` or, for words that had no term
+  or card, `term.marked {to}` / `term.unmarked`. `term.deleted` notes a term deleted by itself.
+- **What a word's status is** when its winning `status` clock belongs to a bulk write: the newest mark that stands, else the newest `term.status` given to the
+  word itself, else New. A mark stands unless its device took it back, a status was given to the word after it, or the word had a status (not New) that the marking
+  device hadn't seen.
+- **Deleted by an undo:** the word stays if it has a status by that rule, or if anyone wrote something else to it or to its parent links that the
+  undoing device hadn't seen.
+- **Status 0 written only because a new row needs one** (a translation, a parent, a word from a pack) doesn't take away a status either.
+- `apply` works this out for the terms a batch touches and changes only the row, never `_changes`, and writes nothing that syncs. The result
+  follows from the synced data alone, so devices agree in any order and nothing goes back and forth.
+- **Hard cases:** a status given after the batch without knowing of it stays (newest clock), as does any later change by hand. A word marked Known by
+  hand elsewhere stays Known when the batch is undone. After two sweeps, undoing one leaves the words of the other. A word put back to New by hand is New, so a
+  sweep that didn't know of that marks it. Two statuses given by hand: the newest wins, as before.
+- **Undo** follows the same rule on its own device: words that have a status without the batch are left alone, those with other content become New,
+  the rest are tombstoned.
+- **Cards:** after a session, in `linked` mode, each device releases cards suspended by status whose word has a form at 1–5 (`concept::release_learned`).
+- Batches from before this rule have no `terms.bulk`; they go by the clocks.
 
 ## 10. Content packs (`.alpack`, M8)
 
@@ -1421,7 +1449,7 @@ Setting `srs.statusLink`: `linked` (default) or `reviews-only`.
   together, except (M12, ADR 0001) those marked known or ignored, those still New (a dictionary form that is only a parent), and those
   the user marked higher than the card was before or after the answer.
 - **`linked` only:** marking a word Well-known (99) or Ignored (98) suspends its cards once no other form of it is at 1–5;
-  moving one back to 1–5 or New unsuspends them. In `reviews-only`, manual status changes never touch cards.
+  moving one back to 1–5 or New unsuspends them, as does a sync that shows a form is being learned (§9.10). In `reviews-only`, manual status changes never touch cards.
 
 ### 11.8 Anki files
 

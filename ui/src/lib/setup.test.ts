@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: [string, Record<string, unknown>][] = [];
 const answers: Record<string, (a: any) => unknown> = {};
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string, args: Record<string, unknown>) => {
     calls.push([cmd, structuredClone(args)]);
@@ -27,6 +28,7 @@ beforeEach(() => {
     setup_preview: () => ({ words: 3 }),
     setup_save: () => ({ marked: 1234, undo: "7" }),
     setup_undo: () => 1234,
+    sync_overview: () => ({ peers: [] }),
   });
 });
 
@@ -137,5 +139,43 @@ describe("the sweep", () => {
     expect(advice(page(0), some(0), true)).toBe(null);
     expect(advice(page(400), some(20), false)).toBe(null);
     expect(advice(page(400), some(26), false)).toBe("finish");
+  });
+});
+
+describe("with paired devices", () => {
+  const peer = (name: string, lastSeen: number | null) => ({ siteId: name, name, lastSeen });
+  const steps = () => calls.map((c) => c[0]).filter((c) => c === "sync_now" || c === "setup_preview");
+
+  it("does not wait or warn without any", async () => {
+    const s = new Setup("es");
+    await s.review("paste");
+    expect([steps(), s.behind, s.stage]).toEqual([["setup_preview"], [], "preview"]);
+  });
+
+  it("syncs before it counts, and names only the device it could not reach", async () => {
+    const peers = [peer("Phone", 5), peer("Tablet", null)];
+    answers.sync_overview = () => ({ peers });
+    answers.sync_now = () => ((peers[0].lastSeen = Date.now()), []);
+    const s = new Setup("es");
+    await s.review("paste");
+    expect([steps(), s.behind.map((p) => p.name), s.stage, s.syncing]).toEqual([["sync_now", "setup_preview"], ["Tablet"], "preview", false]);
+    expect(last("sync_now")!.quiet).toBe(true);
+    await s.save();
+    expect(s.stage).toBe("start");
+  });
+
+  it("does not sync again right after one, and goes on when a sync takes too long", async () => {
+    answers.sync_overview = () => ({ peers: [peer("Phone", Date.now())] });
+    await new Setup("es").review("paste");
+    expect(steps()).toEqual(["setup_preview"]);
+    vi.useFakeTimers();
+    answers.sync_overview = () => ({ peers: [peer("Phone", 5)] });
+    answers.sync_now = () => new Promise(() => {});
+    const s = new Setup("es");
+    const done = s.review("paste");
+    await vi.advanceTimersByTimeAsync(8000);
+    await done;
+    vi.useRealTimers();
+    expect([s.behind.length, s.stage]).toEqual([1, "preview"]);
   });
 });

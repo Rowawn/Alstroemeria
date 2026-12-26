@@ -1,7 +1,7 @@
 //! SPEC §9.5: N devices make random writes interleaved with random pairwise sessions (some cut off mid-batch).
 //! After a final round of full syncs every device has identical synced tables, `_changes` and `events`.
 
-use alst_core::{NewWork, PackRow, SeedTerm, Store, WorkPack, TermPatch, store::derive_id, store::term_id, store::WorkCol};
+use alst_core::{MarkLog, NewWork, PackRow, SeedTerm, Store, WorkPack, TermPatch, store::derive_id, store::term_id, store::WorkCol};
 use alst_sync::proto::mem;
 use alst_sync::session::{Role, SessionConfig, run};
 use proptest::prelude::*;
@@ -47,6 +47,8 @@ enum Op {
     Dict { d: usize, h: usize },
     DelDict { d: usize, h: usize },
     Package { d: usize, ext: usize, v: u8 },
+    /// Mark words in bulk, or undo this device's newest batch.
+    Bulk { d: usize, lang: usize, words: usize, undo: bool },
     Session { a: usize, b: usize, cut: Option<u8> },
 }
 
@@ -66,6 +68,7 @@ fn op_strategy(n: usize) -> impl Strategy<Value = Op> {
         1 => (d.clone(), 0..2usize).prop_map(|(d, h)| Op::Dict { d, h }),
         1 => (d.clone(), 0..2usize).prop_map(|(d, h)| Op::DelDict { d, h }),
         1 => (d.clone(), 0..2usize, 0..3u8).prop_map(|(d, ext, v)| Op::Package { d, ext, v }),
+        3 => (d.clone(), 0..2usize, 1..16usize, any::<bool>()).prop_map(|(d, lang, words, undo)| Op::Bulk { d, lang, words, undo }),
         4 => (d.clone(), d, proptest::option::of(0..12u8)).prop_map(|(a, b, cut)| Op::Session { a, b, cut }),
     ]
 }
@@ -128,6 +131,15 @@ fn write(s: &Mutex<Store>, op: &Op) {
             s.delete_dictionary(&hash(100 + *h)).unwrap();
         }
         Op::Package { ext, v, .. } => s.put_extension_package(&format!("ext{ext}"), &format!("1.{v}"), &hash(200 + *ext)).unwrap(),
+        Op::Bulk { lang, words: which, undo, .. } => {
+            let batch = s.marked_batches(langs[*lang]).unwrap().first().map(|b| b.undo.parse().unwrap());
+            if let (true, Some(b)) = (*undo, batch) {
+                s.undo_mark_new(b).unwrap();
+            } else {
+                let items: Vec<_> = (0..4).filter(|i| which >> i & 1 == 1).map(|i| (words[i].to_string(), words[i].to_string(), 1)).collect();
+                s.mark_new_terms(langs[*lang], &items, 99, MarkLog::Batch("sweep")).unwrap();
+            }
+        }
         Op::Session { .. } => unreachable!(),
     }
 }
@@ -191,7 +203,7 @@ proptest! {
         for op in &ops {
             match op {
                 Op::Session { a, b, cut } => { session(&st, a % n, b % n, cut.map(|c| c as usize), batch_rows); }
-                other => { let d = match other { Op::Term{d,..}|Op::DelTerm{d,..}|Op::Parent{d,..}|Op::Work{d,..}|Op::Rename{d,..}|Op::ExtSet{d,..}|Op::ExtDel{d,..}|Op::Setting{d,..}|Op::Event{d}|Op::Media{d,..}|Op::Dict{d,..}|Op::DelDict{d,..}|Op::Package{d,..} => *d, Op::Session{..} => unreachable!() }; write(&st[d % n], other); }
+                other => { let d = match other { Op::Term{d,..}|Op::DelTerm{d,..}|Op::Parent{d,..}|Op::Work{d,..}|Op::Rename{d,..}|Op::ExtSet{d,..}|Op::ExtDel{d,..}|Op::Setting{d,..}|Op::Event{d}|Op::Media{d,..}|Op::Dict{d,..}|Op::DelDict{d,..}|Op::Package{d,..}|Op::Bulk{d,..} => *d, Op::Session{..} => unreachable!() }; write(&st[d % n], other); }
             }
         }
         full_round(&st, batch_rows);
@@ -273,7 +285,7 @@ proptest! {
             let st = file_stores(&da, 3);
             for op in &ops {
                 if let Op::Session { .. } = op { continue; }
-                let d = match op { Op::Term{d,..}|Op::DelTerm{d,..}|Op::Parent{d,..}|Op::Work{d,..}|Op::Rename{d,..}|Op::ExtSet{d,..}|Op::ExtDel{d,..}|Op::Setting{d,..}|Op::Event{d}|Op::Media{d,..}|Op::Dict{d,..}|Op::DelDict{d,..}|Op::Package{d,..} => *d, Op::Session{..} => unreachable!() };
+                let d = match op { Op::Term{d,..}|Op::DelTerm{d,..}|Op::Parent{d,..}|Op::Work{d,..}|Op::Rename{d,..}|Op::ExtSet{d,..}|Op::ExtDel{d,..}|Op::Setting{d,..}|Op::Event{d}|Op::Media{d,..}|Op::Dict{d,..}|Op::DelDict{d,..}|Op::Package{d,..}|Op::Bulk{d,..} => *d, Op::Session{..} => unreachable!() };
                 write(&st[d % 3], op);
             }
         }

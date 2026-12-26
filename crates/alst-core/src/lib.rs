@@ -1,5 +1,6 @@
 //! Alstroemeria core: database, migrations, HLC, change-capturing write layer.
 
+mod bulk;
 pub mod db;
 pub mod hlc;
 pub mod media;
