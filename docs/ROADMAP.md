@@ -687,19 +687,24 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
 - Checked in the packaged macOS app with the system's own web view, on a copy of a real database: the upgrade (nothing lost, a second start changes
   nothing), start, Home, Library, opening parts and words, Review, saving, importing two large dictionaries while using the app, dark mode.
   This was an Intel build started without network or sound, with audio other than silence left out.
-- **Not verified:** any of it on a real phone (Android's Back, the on-screen keyboard, speed, dictionary import time and size) or on Windows; an
-  Apple silicon build, and light mode in the system's web view; sync between two real devices (only between two
-  stores or services in tests); real sound, video and microphone; screen readers; Japanese and Korean on most new screens.
-- **Left:** those checks and M11 step 8 on devices; the frequency list; measuring the two large dictionaries on the phone before they sync there; the
-  release for macOS, Android and Windows; then the seven days of use.
+- Checked on a real phone (Galaxy, Android 17, arm64; a test build with its own id beside the real app, 2026-12-26): start (Home drawn 0.35 s after
+  the process starts), the places and most sections of Settings, reading with real touches (a part opens in about 75 ms, a word with its senses in 16-50 ms with both
+  large dictionaries), parents, saving, Finish and Undo, the place kept after the app was killed, Back by key and gesture, the keyboard over
+  a word, the Add forms and the file picker, sync with a stand-in for the Mac over USB, also with another schema version.
+  **The two large dictionaries are fine there:** 11 and 13 s to import, at most 0.4 GB of memory in all, about 0.43 GB of database, no gap over 0.25 s; also when they come by sync. Android
+  stops the app out of sight, so an import then waits until it is in front again.
+- **Not verified on the phone,** because it was locked: covers, search and the "…" menu by touch, light mode, Devices, Extensions, Export and About, Review with
+  cards, Practice, Fix timing and the player, sound stopping when the app goes away. The last fixes (dialogs above the keyboard; Back on Home puts the app aside) are in the build but were not tried by hand.
+- **Not verified:** anything on Windows; an Apple silicon build, and light mode in macOS's web view; sync between two real devices over Wi-Fi; real
+  sound, video, microphone and speech; screen readers; Japanese and Korean on most new screens.
+- **Left:** those checks and M11 step 8 on devices; the frequency list; the release for macOS, Android and Windows; then the seven days of use.
 
 Rules for this milestone:
 - Colours, spacing and shared controls live in one place, apart from what screens do: the user plans a deeper UX overhaul later.
 - Spanish-specific behaviour goes in `extensions/lang-es` where the host API allows, so M13 can build on it.
 - The first M12 release replaces the unpublished 0.2.0 draft and carries M11. M11 step 8 (device checks) is still owed and does not
   block stage 1.
-- Before the two large Wiktionary dictionaries (about 2.8 million entries) sync to the phone, measure import time, size and lookup
-  there. If it is too slow, the phone gets only the small Spanish–English one.
+- The two large Wiktionary dictionaries may sync to the phone: measured there, see above.
 - Confirm the licence of the frequency list (FrequencyWords is the candidate) before shipping it.
 
 Out of scope: automatic transcript realignment, customisable shortcuts, a deeper UX overhaul, new languages, Bibles, iOS.
