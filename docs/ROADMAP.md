@@ -677,7 +677,7 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
    `crates/alst-text/langdata.json` has no url. Until then the check works with a list file the user picks.
 5. **Podcast timing:** "This line starts now" shifts that cue and every later one.
 
-**State (2026-12-25).** All five stages are built on the branch `m12-daily-driver`; none is released yet, so nothing of "Done when" has started.
+**State (2026-12-26).** All five stages are built on the branch `m12-daily-driver`; none is released yet, so nothing of "Done when" has started.
 
 - Stage 1: everything in the list. Stage 2 (SPEC §7, §8.4, §11): everything in the list; form descriptions for Spanish only.
 - Stage 3 (§3.1–§3.3, §4.5, §4.6, §8.5, §9.8): the new frame, Home with a plan for the day, Library, the word window, rename, delete, reading
@@ -693,8 +693,15 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
   a word, the Add forms and the file picker, sync with a stand-in for the Mac over USB, also with another schema version.
   **The two large dictionaries are fine there:** 11 and 13 s to import, at most 0.4 GB of memory in all, about 0.43 GB of database, no gap over 0.25 s; also when they come by sync. Android
   stops the app out of sight, so an import then waits until it is in front again.
-- **Not verified on the phone,** because it was locked: covers, search and the "…" menu by touch, light mode, Devices, Extensions, Export and About, Review with
-  cards, Practice, Fix timing and the player, sound stopping when the app goes away. The last fixes (dialogs above the keyboard; Back on Home puts the app aside) are in the build but were not tried by hand.
+- Then, on the same phone with real touches: Back on Home puts the app aside and it returns at once as it was, dialogs above the keyboard, Review
+  (question, answer, rating, undo, a card with sound), Practice (Shadowing), the player and Fix timing with undo, Library covers, search, menu, rename and delete,
+  every section of Settings, Home's plan. Sound stops on leaving, also with the Home key, and Quiet keeps Review silent (all with a silent file).
+  Fixed: Undo in Review lay under the speaker; Home's excerpt showed half a line with a small text size.
+- **Upgrade on the phone:** the test build of 0.2.0 (schema 8) filled with made-up data, then this build over it: every text, word, parent, review, setting and
+  media file as before, a second start changes nothing. 22 of 120 cards moved to the card of their parent, as ADR 0001 wants; none of these had a review yet.
+  An import killed in the middle leaves nothing behind and can be repeated, but the app doesn't say that it was cut off.
+- **Not verified on the phone:** Practice's Dictation and Minimal pairs with material, the Parts list, light mode set in Android itself (only in the page), real sound,
+  microphone and speech, pairing by its own Devices screen, a larger text size, sound stopping when something covers the screen or the phone locks.
 - **Not verified:** anything on Windows; an Apple silicon build, and light mode in macOS's web view; sync between two real devices over Wi-Fi; real
   sound, video, microphone and speech; screen readers; Japanese and Korean on most new screens.
 - **Left:** those checks and M11 step 8 on devices; publishing the frequency list; the release for macOS, Android and Windows; then the seven days of use.
