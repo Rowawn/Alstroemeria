@@ -48,6 +48,10 @@
   }
 
   const now = $derived(route.now);
+  $effect(() => {
+    void now;
+    untrack(route.moved);
+  });
   const place = $derived(now.place);
   $effect(() => {
     void [now, sync.tick];

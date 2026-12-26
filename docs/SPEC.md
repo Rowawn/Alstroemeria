@@ -82,7 +82,8 @@ the pack's language, so that its items show.
 `menu` (`top`, `side`), `libraryView` (`list`, `covers`), `librarySort` (§3.3), `quiet` (`off`, `on`, §3.2).
 
 **Where the learner is** (`route.svelte.ts`) lives in the browser history: place, section of Settings, open part, extension screen on top.
-Android's Back goes one step back, and leaves the app only from the first one. Going to the next part is not a step, so Back
+Android's Back goes one step back, and leaves the app only from the first one. An open dialog, menu or command list has a step of its
+own (`openDialog` in `route.svelte.ts`), so Back closes it, or goes back a step within it, before it leaves the place. Going to the next part is not a step, so Back
 from the reader leads to where it was opened. Changing it goes through `route.open/read/list/back`.
 
 **Settings** lists its sections: Dictionaries, Languages, Transcription; Appearance, Devices, Extensions, Export, About and updates; and
@@ -116,7 +117,8 @@ Home asks again on sync, on core events, when the due count changes and when the
 
 **The plan** is made in `ui/src/lib/plan.ts`, without DOM, store or clock:
 - 5, 15 or 30 minutes: due cards (at most a third of the time if there is something to read), then one or two items, and at 30 minutes shadowing
-  5 lines. The first item is that of the Continue card; then reading and listening take turns. Time a short item leaves over goes to the other.
+  5 lines. The first item is that of the Continue card; then reading and listening take turns. Time a short item leaves over goes to the other; if both are
+  short, to more items (six steps at most), then to more of the due cards, so that the plan comes close to the time chosen when there is enough to do.
 - A recording is listened to; its transcript is read only in Quiet, after other texts. Sound without a text can only be listened to.
 - "Change" puts the next item in place of a step's (same kind first, coming round again). "Do this now" puts the step first and starts it.
   Reading and listening open the reader at the learner's place, paused; reviews and meanings open Review, shadowing Practice at the line of that place.
@@ -136,7 +138,7 @@ recorded, and the chart says so.
 
 **Quiet** lasts until it is switched off, for all languages. It plans no listening or shadowing (adding meanings instead) and mutes Review by writing `"quiet"`
 to the mute of the extension behind Review (`storage.local`, key `audio.muted`, §11.9). Switching it off clears only that value, so a mute the learner
-set stays. Turning the sound on in Review ends Quiet.
+set stays. Turning the sound on in Review ends Quiet. The reader's player still plays when pressed.
 
 ### 3.3 The Library (M12)
 

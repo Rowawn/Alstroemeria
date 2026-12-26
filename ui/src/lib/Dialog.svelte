@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
+  import { openDialog } from "./route.svelte";
 
   /** A window over the page with a title and a close button. Esc and a click beside it close it too. */
   let { title, language, width = "28rem", onClose, back, children }: {
@@ -9,7 +10,7 @@
     language?: string;
     width?: string;
     onClose: () => void;
-    /** Shows an arrow before the title. */
+    /** Shows an arrow before the title. The system's Back does this too, instead of closing. */
     back?: () => void;
     children: Snippet<[() => void]>;
   } = $props();
@@ -21,6 +22,7 @@
     d.showModal();
     // Not the button that closes it.
     d.querySelector<HTMLElement>(".body :is(button, input, textarea)")?.focus();
+    return openDialog(() => (back ? back() : d.close()));
   };
   const close = () => el.close();
 </script>

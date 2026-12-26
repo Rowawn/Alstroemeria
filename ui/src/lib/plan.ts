@@ -37,6 +37,8 @@ export const stepKey = (s: Pick<Step, "kind" | "work">) => `${s.kind}:${s.work}`
 const LINES = 5;
 const MINUTES_PER_LINE = 1;
 const SECONDS_PER_MEANING = 20;
+/** Short items fill the time, but not with more steps than this (shadowing or meanings aside). */
+const MOST_STEPS = 6;
 /** This share of a goal counts as done: the numbers behind it are estimates. */
 const ENOUGH = 0.8;
 
@@ -144,7 +146,20 @@ export function makePlan(o: HomeOverview, due: number, minutes: Length, can: Can
   const media = steps.filter((s) => s.kind === "read" || s.kind === "listen");
   let slots = Math.max(0, (minutes === 5 ? 1 : 2) - media.length);
   let kind = media.at(-1)?.kind;
-  while (slots > 0 && left >= 1 && works.length) {
+  // Time a short item leaves over goes to a longer one.
+  const stretch = () =>
+    steps.forEach((s, i) => {
+      if (left < 1 || s.done || (s.kind !== "read" && s.kind !== "listen")) return;
+      const longer = workStep(o, o.works.find((w) => w.id === s.work)!, s.kind, s.slot, s.minutes + left);
+      left -= longer.minutes - s.minutes;
+      steps[i] = longer;
+    });
+  while (left >= 1 && works.length) {
+    if (slots < 1) {
+      stretch();
+      // All of them are short: another item, unless hardly any time is left or it gets to be many.
+      if (left < Math.max(1, minutes / 10) || steps.length >= MOST_STEPS) break;
+    }
     // Reading and listening take turns when there is something for both.
     const i = Math.max(0, works.findIndex((x) => kind !== undefined && x.mode !== kind));
     const [{ w, mode }] = works.splice(i, 1);
@@ -155,13 +170,14 @@ export function makePlan(o: HomeOverview, due: number, minutes: Length, can: Can
     kind = mode;
     slots--;
   }
-  // Time a short item leaves over goes to a longer one.
-  steps.forEach((s, i) => {
-    if (left < 1 || s.done || (s.kind !== "read" && s.kind !== "listen")) return;
-    const longer = workStep(o, o.works.find((w) => w.id === s.work)!, s.kind, s.slot, s.minutes + left);
-    left -= longer.minutes - s.minutes;
-    steps[i] = longer;
-  });
+  stretch();
+  // Nothing else to read or listen to: more of the waiting cards.
+  const review = steps.find((s) => s.kind === "review" && !s.done);
+  if (review && left >= 1) {
+    const perCard = o.secondsPerCard.value / 60;
+    review.goal = Math.min(due, Math.floor((review.minutes + left) / perCard));
+    review.minutes = Math.max(1, Math.round(review.goal * perCard));
+  }
   if (last) steps.push(last);
   return { day: o.day, minutes, steps, picks };
 }

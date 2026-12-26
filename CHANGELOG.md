@@ -21,10 +21,10 @@ their own versions.
   words, some of them invented, estimates how many you know; then you look through pages of 50 words around that level and tap the ones
   you don't know. Or paste or open a list of your own. You see how many words it is before anything is saved, words that have a status
   are never changed, and all of it can be undone later. The check needs a list of words by how common they are, which for now is a file you choose.
-- Quiet, on Home: a plan without listening or speaking, and Review without sound on this device.
+- Quiet, on Home: a plan without listening or speaking, and Review without sound on this device. Audio you start yourself in a text still plays.
 - One language is active at a time, chosen in the menu. Library, Review, Practice and Settings all follow it, and it is remembered.
 - Review and Practice keep what you were doing when you go elsewhere and come back, silently.
-- On Android, Back goes one step back instead of closing the app.
+- On Android, Back goes one step back instead of closing the app, and closes an open dialog or menu first.
 - The app remembers where you are in each text, recording and video, and opens it there again, on your other devices too. The library shows how far
   you are. Playback never starts by itself.
 - Library items can be renamed and deleted, on all your devices. Before deleting, the app says what goes (the text, and the audio or video

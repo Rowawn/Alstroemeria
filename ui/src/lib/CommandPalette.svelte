@@ -3,7 +3,7 @@
   import { extHost, readerBridge } from "./ext";
   import type { ExtInfo } from "./ext/types";
   import { palette } from "./palette.svelte";
-  import { PLACES, route } from "./route.svelte";
+  import { openDialog, PLACES, route } from "./route.svelte";
   import { tick, untrack } from "svelte";
 
   // Ctrl/Cmd+K: the app's places, and commands contributed by the extensions active for the language (SPEC §6.9.7). `reader`
@@ -24,7 +24,9 @@
   );
 
   $effect(() => {
-    if (palette.open) untrack(() => void show());
+    if (!palette.open) return;
+    untrack(() => void show());
+    return openDialog(() => (palette.open = false));
   });
 
   async function show() {

@@ -25,6 +25,8 @@ export type Route = {
   fromList: boolean;
   /** How many steps back stay in the app. */
   depth: number;
+  /** How many of the last steps are open dialogs, which Back closes first. */
+  dialogs?: number;
 };
 
 const START: Route = { place: "home", section: null, reading: null, overlay: false, fromList: false, depth: 0 };
@@ -44,7 +46,7 @@ export const route = {
   read(partId: string, start?: number) {
     const { now } = route;
     const reading = { partId, start, asked: ++asked };
-    if (now.reading || now.overlay) replaceState("", { route: { ...now, reading, overlay: false } });
+    if (now.reading || now.overlay) replace({ ...now, reading, overlay: false });
     else push({ ...now, reading });
   },
   overlay() {
@@ -53,16 +55,59 @@ export const route = {
   /** From a section of Settings to the list. */
   list() {
     const { now } = route;
-    if (now.fromList) history.back();
-    else replaceState("", { route: { ...now, section: null } });
+    if (now.fromList) history.go(-1 - (now.dialogs ?? 0));
+    else replace({ ...now, section: null });
   },
   /** One step back, or Home when there is none. */
   back() {
-    if (route.now.depth > 0) history.back();
-    else replaceState("", { route: START });
+    if (route.now.depth > 0) history.go(-1 - (route.now.dialogs ?? 0));
+    else replace(START);
+  },
+  /** Something in the history changed: if that took a dialog's step away, close the dialog. For the page, on every change. */
+  moved() {
+    const have = route.now.dialogs ?? 0;
+    if (have < shown) for (const back of dialogs.slice(have).reverse()) back();
+    shown = have;
+    settle();
   },
 };
 
 function push(next: Omit<Route, "depth">) {
-  pushState("", { route: { ...next, depth: route.now.depth + 1 } });
+  const { depth, dialogs } = route.now;
+  // An open dialog's step becomes the new place; were it left in between, Back would stop there for nothing.
+  if (dialogs) replace({ ...next, depth: depth + 1 });
+  else pushState("", { route: { ...next, depth: depth + 1 } });
+}
+function replace(next: Route) {
+  replaceState("", { route: { ...next, dialogs: 0 } });
+  shown = 0;
+  settle();
+}
+
+// Dialogs have a step in the history of their own, so that the system's Back closes them and not the place behind them. The
+// steps follow the open dialogs a moment later: one often opens as another closes, or closes as the place changes.
+const dialogs: (() => void)[] = [];
+/** Dialog steps in the history when it was last looked at. */
+let shown = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** For a dialog that has opened: `back` is what Back does there. Call the result when it is gone. */
+export function openDialog(back: () => void): () => void {
+  dialogs.push(back);
+  settle();
+  return () => {
+    const i = dialogs.lastIndexOf(back);
+    if (i >= 0) dialogs.splice(i, 1);
+    settle();
+  };
+}
+function settle() {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    const { now } = route;
+    const have = now.dialogs ?? 0;
+    if (dialogs.length < have) history.go(dialogs.length - have);
+    for (let n = have + 1; n <= dialogs.length; n++) pushState("", { route: { ...now, dialogs: n } });
+    shown = dialogs.length;
+  });
 }

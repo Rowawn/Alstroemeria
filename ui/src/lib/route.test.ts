@@ -7,9 +7,12 @@ vi.mock("$app/navigation", () => ({
   pushState: (_: string, s: unknown) => { h.entries = [...h.entries.slice(0, h.at + 1), s]; h.at++; },
   replaceState: (_: string, s: unknown) => { h.entries[h.at] = s; },
 }));
-vi.stubGlobal("history", { back: () => { h.at--; } });
+vi.stubGlobal("history", { go: (n: number) => { h.at += n; } });
+/** The system's Back. */
+const back = () => { h.at--; route.moved(); };
+const soon = () => new Promise((r) => setTimeout(r, 2));
 
-import { route } from "./route.svelte";
+import { openDialog, route } from "./route.svelte";
 
 const where = () => {
   const { place, section, reading, overlay } = route.now;
@@ -85,5 +88,85 @@ describe("route", () => {
     route.overlay();
     route.back();
     expect(where()).toBe("home p1");
+  });
+
+  describe("with dialogs", () => {
+    const dialog = () => {
+      const d = { open: true, gone: () => {} };
+      d.gone = openDialog(() => { d.open = false; d.gone(); });
+      return d;
+    };
+
+    it("Back closes the dialog and leaves the place alone, at Home too", async () => {
+      const first = dialog();
+      await soon();
+      expect(h.at).toBe(1);
+      back();
+      await soon();
+      expect([first.open, h.at, where()]).toEqual([false, 0, "home"]);
+      route.open("library");
+      route.read("p1");
+      const second = dialog();
+      await soon();
+      back();
+      await soon();
+      expect([second.open, where()]).toEqual([false, "library p1"]);
+      back();
+      expect(where()).toBe("library");
+    });
+
+    it("one closed in another way takes its step along", async () => {
+      route.open("library");
+      dialog().gone();
+      await soon();
+      const d = dialog();
+      await soon();
+      expect(h.at).toBe(2);
+      d.gone();
+      await soon();
+      expect([h.at, where()]).toEqual([1, "library"]);
+    });
+
+    it("a dialog in place of another, and one over another", async () => {
+      const menu = dialog();
+      await soon();
+      menu.gone();
+      const parts = dialog();
+      await soon();
+      expect(h.at).toBe(1);
+      const over = dialog();
+      await soon();
+      back();
+      await soon();
+      expect([parts.open, over.open, h.at]).toEqual([true, false, 1]);
+      back();
+      await soon();
+      expect([parts.open, h.at]).toEqual([false, 0]);
+    });
+
+    it("going somewhere from a dialog leaves no empty step behind", async () => {
+      route.open("library");
+      const d = dialog();
+      await soon();
+      route.read("p1");
+      d.gone();
+      await soon();
+      expect(where()).toBe("library p1");
+      route.back();
+      expect(where()).toBe("library");
+      expect(h.at).toBe(1);
+    });
+
+    it("a dialog that goes back a step of its own stays, with its step", async () => {
+      let steps = 2;
+      const gone = openDialog(() => steps--);
+      await soon();
+      back();
+      await soon();
+      expect([steps, h.at]).toEqual([1, 1]);
+      gone();
+      await soon();
+      expect(h.at).toBe(0);
+    });
   });
 });

@@ -2,6 +2,7 @@
   import { api, type Work, type WorkDeletion } from "./api";
   import { whatGoes } from "./deletion";
   import { toast } from "./notify.svelte";
+  import { openDialog } from "./route.svelte";
 
   let { work, action, onDone, onClose }: {
     work: Pick<Work, "id" | "title">;
@@ -23,6 +24,7 @@
     d.showModal();
     d.querySelector("input")?.select();
     if (action === "delete") api.workDeletion(work.id).then((i) => (info = i)).catch((e) => (error = String(e)));
+    return openDialog(() => d.close());
   };
 
   async function run(change: () => Promise<void>, said: string) {

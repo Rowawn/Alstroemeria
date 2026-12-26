@@ -154,7 +154,7 @@
   }
   const soundNote = $derived.by(() => {
     if (options.quiet === "off") return "";
-    const off = "No listening or speaking in the plan.";
+    const off = "No listening or speaking in the plan. Audio you start yourself in a text still plays.";
     if (!review || muted === null) return off;
     return muted === "quiet"
       ? `${off} Review makes no sound on this device until you turn Quiet off.`
@@ -214,8 +214,8 @@
           </div>
         </div>
         <label class="quiet-switch">
-          <span>Quiet<span class="muted small wide">: no sound or microphone</span></span>
-          <input type="checkbox" role="switch" aria-label="Quiet: no sound or microphone" checked={can.quiet} onchange={(e) => setQuiet(e.currentTarget.checked)} />
+          <span>Quiet<span class="muted small wide">: only silent steps, Review muted</span></span>
+          <input type="checkbox" role="switch" aria-label="Quiet: only silent steps, Review muted" checked={can.quiet} onchange={(e) => setQuiet(e.currentTarget.checked)} />
         </label>
       </div>
       {#if soundNote}<p class="small muted note" role="status">{soundNote}</p>{/if}

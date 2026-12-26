@@ -55,6 +55,20 @@ describe("the plan", () => {
     const short = work("clip", { readAt: 8, ...sound, partCount: 1, mediaLeftMs: 60_000 });
     expect(makePlan(over([book, short]), 0, 15, can).steps.map((s) => s.minutes)).toEqual([14, 1]);
   });
+  it("adds items until the time is about what was chosen, when all of them are short", () => {
+    const clip = work("clip", { readAt: 9, ...sound, partCount: 1, mediaLeftMs: 60_000 });
+    const shorts = [1, 2, 3, 4].map((i) => work(`s${i}`, { createdAt: i, partCount: 1, words: 400 }));
+    const plan = makePlan(over([clip, ...shorts]), 12, 15, can);
+    expect(plan.steps[0]).toMatchObject({ kind: "review", minutes: 2 });
+    expect(total(plan)).toBeGreaterThanOrEqual(13);
+    expect(total(plan)).toBeLessThanOrEqual(15);
+    expect(makePlan(over(shorts), 0, 5, can).steps.map((s) => s.minutes)).toEqual([4, 1]);
+    // Many tiny ones: no endless list.
+    const tiny = Array.from({ length: 30 }, (_, i) => work(`t${i}`, { partCount: 1, words: 90 }));
+    expect(makePlan(over(tiny), 0, 30, can).steps.length).toBeLessThanOrEqual(6);
+    // One short text and many cards: more cards.
+    expect(makePlan(over([shorts[0]]), 500, 15, can).steps.map((s) => s.minutes)).toEqual([11, 4]);
+  });
   it("leaves out Review and Practice when they are turned off", () => {
     expect(kinds(makePlan(o, 6, 30, { review: false, practice: false, quiet: false }))).toEqual(["read book", "listen podcast"]);
   });
@@ -88,7 +102,8 @@ describe("during the day", () => {
   it("gets longer by what is missing", () => {
     const done = { ...plan, steps: plan.steps.map((s) => ({ ...s, done: true })) };
     const p = makePlan(o, 0, 30, can, done);
-    expect(kinds(p).slice(3)).toEqual(["shadow podcast"]);
+    expect(kinds(p).slice(3)).toEqual(["read article", "shadow podcast"]);
+    expect(total(p)).toBe(28);
     expect(makePlan(o, 0, 5, can, done).steps).toHaveLength(3);
   });
   it("Do this now puts a step first", () => {

@@ -3,6 +3,8 @@
 </script>
 
 <script lang="ts">
+  import { openDialog } from "./route.svelte";
+
   /** A small menu at the button that opened it. Arrows move in it; Esc, a click beside it or scrolling closes it. */
   let { anchor, label, items, onClose }: { anchor: HTMLElement; label: string; items: MenuItem[]; onClose: () => void } = $props();
 
@@ -18,7 +20,9 @@
     const shut = () => d.close();
     addEventListener("scroll", shut);
     addEventListener("resize", shut);
+    const gone = openDialog(shut);
     return () => {
+      gone();
       removeEventListener("scroll", shut);
       removeEventListener("resize", shut);
     };
