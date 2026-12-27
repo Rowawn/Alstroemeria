@@ -713,7 +713,8 @@ Each stage is one or a few sessions and ends with a release to macOS, Android an
 Rules for this milestone:
 - Colours, spacing and shared controls live in one place, apart from what screens do: the user plans a deeper UX overhaul later.
 - Spanish-specific behaviour goes in `extensions/lang-es` where the host API allows, so M13 can build on it.
-- The first M12 release replaces the unpublished 0.2.0 draft and carries M11. M11 step 8 (device checks) is still owed and does not
+- Release `0.3.0` (versionCode 300, prepared 2026-12-26) replaces the unpublished 0.2.0 draft and carries M11. It ships without `es-words` and Whisper
+  downloads (neither is published; the app says so and takes files). M11 step 8 (device checks) is still owed and does not
   block stage 1.
 - The two large Wiktionary dictionaries may sync to the phone: measured there, see above.
 - The frequency list is CC BY-SA 4.0: whoever changes it says what changed in its `LICENSE.txt` and keeps the licence.

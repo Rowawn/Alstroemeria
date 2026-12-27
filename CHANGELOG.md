@@ -6,7 +6,19 @@ their own versions.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+**Update all your devices.** This version changes how data is stored, so a device on 0.2.0 or older can't sync with an updated one until it is
+updated too. Your library is carried over the first time the app opens. This can't be undone, so sync your devices before updating.
+
+Good to know: the Whisper add-on and the ready-made list of common Spanish words are not available for download yet. The app says so where it
+matters, and both can be added from a file.
+
 ### Added
+- Practice: shadowing (repeat after a sentence, or speak along, and compare your melody and timing with the original), dictation, and minimal pairs
+  for Spanish, Japanese and Korean, with statistics. Recordings stay on the device you made them on.
+- Transcription: podcasts, audio and video without a text can be added, and turned into one on your own device by the Whisper add-on.
+- Extensions can carry native libraries. The app warns about these, and each device asks you before it runs one.
 - A new frame for the app: Home, Library, Review, Practice and Settings, in a bar on top or a slim sidebar (Settings → Appearance; remembered
   on each device), and a tab bar along the bottom on phones. Review shows how many cards are waiting.
 - Home: continue where you left off, with a plan for the 5, 15 or 30 minutes you have: reviews, reading, listening, shadowing. Each step says
