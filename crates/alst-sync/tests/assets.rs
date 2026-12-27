@@ -2,6 +2,7 @@
 
 use alst_core::Store;
 use alst_core::media::MediaDir;
+use alst_sync::{Error, Failure};
 use alst_sync::peers::{self, MediaPolicy};
 use alst_sync::service::{Observer, Service};
 use std::collections::HashMap;
@@ -48,6 +49,18 @@ impl Dev {
     }
 }
 
+/// `from` syncs with `to`, waiting while `to` is still closing the session before: that ends a moment after it does for the
+/// device that started it, and the answer until then is `Busy` (the app tries again too, SPEC §9.8).
+fn sync(from: &Dev, to: &Dev) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match from.svc.sync_with(&to.site(), &[to.addr()]) {
+            Err(Error::Failed(Failure::Busy)) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            r => return drop(r.unwrap()),
+        }
+    }
+}
+
 fn pair(a: &Dev, b: &Dev) {
     a.svc.start_pairing();
     let svc = b.svc.clone();
@@ -77,7 +90,7 @@ fn files_move_by_policy_and_dictionaries_always_and_on_demand_ignores_policy() {
         &MediaPolicy { audio: true, video: false, images: true, max_mb: 0 },
     )
     .unwrap();
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&b, &a);
     assert!(b.media.exists(&audio) && b.media.exists(&dict) && b.media.exists(&empty));
     assert!(!b.media.exists(&video), "video is skipped by policy");
     assert_eq!(b.media.read_range(&audio, 0, 10).unwrap().1, 700_000);
@@ -85,7 +98,7 @@ fn files_move_by_policy_and_dictionaries_always_and_on_demand_ignores_policy() {
     assert!(b.svc.download_media(&video, &HashMap::from([(a.site(), vec![a.addr()])])).unwrap());
     assert!(b.media.exists(&video));
     // Syncing again moves nothing and doesn't fail.
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&b, &a);
 }
 
 #[test]
@@ -94,7 +107,7 @@ fn a_size_cap_skips_big_files() {
     pair(&a, &b);
     let big = a.add(&vec![1u8; 2 * 1024 * 1024], "audio/mpeg");
     peers::set_media_policy(&b.store.lock().unwrap(), &a.site(), &MediaPolicy { audio: true, video: true, images: true, max_mb: 1 }).unwrap();
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&b, &a);
     assert!(!b.media.exists(&big));
 }
 
@@ -133,7 +146,7 @@ fn android_defaults_skip_video_and_files_over_500_mb() {
     let video = add_sized(b"a short video", "video/mp4", 1);
     let image = add_sized(b"an image", "image/png", 1);
     peers::set_media_policy(&b.store.lock().unwrap(), &a.site(), &android).unwrap();
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&b, &a);
     assert!(b.media.exists(&small_audio) && b.media.exists(&edge_audio) && b.media.exists(&image));
     assert!(!b.media.exists(&huge_audio), "over 500 MB is skipped");
     assert!(!b.media.exists(&video), "video is off");
@@ -149,7 +162,7 @@ fn language_data_packages_ignore_the_media_policy() {
     pair(&a, &b);
     let pkg = a.add(&vec![5u8; 600_000], "application/x-alstroemeria-langdata");
     peers::set_media_policy(&b.store.lock().unwrap(), &a.site(), &MediaPolicy { audio: false, video: false, images: false, max_mb: 1 }).unwrap();
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&b, &a);
     assert!(b.media.exists(&pkg));
 }
 
@@ -163,15 +176,15 @@ fn a_file_freed_with_its_work_is_not_fetched_again_from_a_device_that_still_has_
         w.parts[0].media_hash = Some(audio.clone());
         a.store.lock().unwrap().create_work(w).unwrap()
     };
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&b, &a);
     assert!(b.media.exists(&audio));
 
     b.store.lock().unwrap().delete_work(&work.id).unwrap();
     b.media.free(&b.store.lock().unwrap().released_media(None).unwrap(), Duration::ZERO);
     assert!(!b.media.exists(&audio));
     // Both directions, twice: the first session tells the Mac about the delete while it still has the file.
-    a.svc.sync_with(&b.site(), &[b.addr()]).unwrap();
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&a, &b);
+    sync(&b, &a);
     assert!(a.media.exists(&audio) && !b.media.exists(&audio));
     a.media.free(&a.store.lock().unwrap().released_media(None).unwrap(), Duration::ZERO);
     assert!(!a.media.exists(&audio));
@@ -180,6 +193,6 @@ fn a_file_freed_with_its_work_is_not_fetched_again_from_a_device_that_still_has_
     let mut w = alst_core::NewWork::text("es", "Canción", "la la");
     w.parts[0].media_hash = Some(audio.clone());
     a.store.lock().unwrap().create_work(w).unwrap();
-    b.svc.sync_with(&a.site(), &[a.addr()]).unwrap();
+    sync(&b, &a);
     assert!(b.media.exists(&audio));
 }

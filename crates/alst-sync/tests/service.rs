@@ -195,9 +195,26 @@ fn mdns_advertises_and_finds_a_device_and_its_pairing_flag() {
     b.stop();
 }
 
-/// Why `from` can't sync with `to`.
+/// Try `f` until it gives something, for up to 10 seconds: the device that was called ends a session a moment after the caller.
+fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(t) = f() {
+            return t;
+        }
+        assert!(std::time::Instant::now() < until, "waited 10 seconds");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Why `from` can't sync with `to`, once neither is still closing an earlier session.
 fn failure(from: &Dev, to: &Dev) -> Failure {
-    Failure::from(&from.svc.sync_with(&to.site(), &[to.addr()]).unwrap_err())
+    wait_for(|| Some(Failure::from(&from.svc.sync_with(&to.site(), &[to.addr()]).unwrap_err())).filter(|f| *f != Failure::Busy))
+}
+
+/// How the first two sessions of `d` ended.
+fn two_ends(d: &Dev) -> Vec<Failure> {
+    wait_for(|| Some(d.ended.lock().unwrap().clone()).filter(|e| e.len() >= 2))
 }
 
 fn schema(d: &Dev, change: i64) {
@@ -212,8 +229,8 @@ fn both_devices_name_the_one_to_update() {
     pair_by_code(&a, &b, true, true).0.unwrap();
     schema(&b, 1);
     assert_eq!((failure(&a, &b), failure(&b, &a)), (Failure::UpdateThis, Failure::UpdateOther));
-    assert_eq!(*b.ended.lock().unwrap(), [Failure::UpdateOther, Failure::UpdateOther], "as the one called, and as the caller");
-    assert_eq!(*a.ended.lock().unwrap(), [Failure::UpdateThis, Failure::UpdateThis]);
+    assert_eq!(two_ends(&b), [Failure::UpdateOther, Failure::UpdateOther], "as the one called, and as the caller");
+    assert_eq!(two_ends(&a), [Failure::UpdateThis, Failure::UpdateThis]);
 }
 
 #[test]
